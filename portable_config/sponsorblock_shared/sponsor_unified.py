@@ -96,7 +96,7 @@ def main():
 
     result = {"status": "empty", "service": None, "video_id": None, "segments": []}
     if bvid:
-        segs = fetch_segments("https://bsbsb.top", "mpv-bilibili-sponsorblock/1.0", bvid, True, cid)
+        segs = fetch_segments("https://bsb.prts.cc", "mpv-bilibili-sponsorblock/1.0", bvid, True, cid)
         result.update(status="ok" if segs else "empty", service="bilibili", video_id=bvid, segments=segs)
         if cid:
             result["cid"] = cid
