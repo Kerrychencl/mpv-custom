@@ -589,12 +589,6 @@
   },
   {
     "type": 0,
-    "filter": "[次遍]过$",
-    "opened": true,
-    "id": 11309710
-  },
-  {
-    "type": 0,
     "filter": "广普",
     "opened": true,
     "id": 11313404
@@ -841,12 +835,6 @@
   },
   {
     "type": 0,
-    "filter": "哎",
-    "opened": true,
-    "id": 11744085
-  },
-  {
-    "type": 0,
     "filter": "这里确实有点蠢了",
     "opened": true,
     "id": 11744086
@@ -1021,12 +1009,6 @@
   },
   {
     "type": 0,
-    "filter": "/",
-    "opened": true,
-    "id": 12971711
-  },
-  {
-    "type": 0,
     "filter": "22.",
     "opened": true,
     "id": 12971715
@@ -1189,12 +1171,6 @@
   },
   {
     "type": 1,
-    "filter": "霰",
-    "opened": true,
-    "id": 10944071
-  },
-  {
-    "type": 1,
     "filter": "霰弹枪",
     "opened": true,
     "id": 10944073
@@ -1225,7 +1201,7 @@
   },
   {
     "type": 1,
-    "filter": "^沒錯%",
+    "filter": "^沒錯$",
     "opened": true,
     "id": 10990401
   },
@@ -1327,13 +1303,13 @@
   },
   {
     "type": 1,
-    "filter": "/抽象../",
+    "filter": "抽象..",
     "opened": true,
     "id": 11061427
   },
   {
     "type": 1,
-    "filter": "\\d++人",
+    "filter": "\\d+人",
     "opened": true,
     "id": 11309184
   },
@@ -1468,11 +1444,5 @@
     "filter": "中国工厂",
     "opened": true,
     "id": 15653529
-  },
-  {
-    "type": 1,
-    "filter": "中",
-    "opened": true,
-    "id": 15653530
   }
 ]

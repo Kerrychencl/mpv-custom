@@ -1,417 +1,229 @@
 -- b2y-menu.lua
--- 高仿真 B2Y 視覺化彈幕匹配與管理面板
--- 核心特性：
--- 1. 使用 mp.create_osd_overlay('ass-events') 與 mp.get_osd_size()，保證任意視窗尺寸/解析度完美居中且滑鼠座標 100% 精準對齊
--- 2. 仿真 B 站擴充套件視覺風格（搜尋框、候選列表、手動匹配卡片）
--- 3. 候選影片清單即點即切換、剪貼簿連結一鍵導入
--- 4. Windows 食指指標 (IDC_HAND) 與青藍色懸停反饋
--- 5. 支援 UTF-8 安全字串截斷，徹底杜絕中文亂碼與字尾字元破碎問題
-
+-- ModernGlass 液態玻璃風格 B2Y 視覺化彈幕匹配與管理面板
 local mp = require 'mp'
-local utils = require 'mp.utils'
-local assdraw = require 'mp.assdraw'
+local ok_ui, ui = pcall(require, 'ui_kit')
+if not ok_ui then
+    local base = debug.getinfo(1, 'S').source:match('^@(.+)[/\\]scripts[/\\]')
+    if base then package.path = base .. '/script-modules/?.lua;' .. package.path end
+    ui = require 'ui_kit'
+end
+
+local G = ui.GLASS
+local THEME = ui.THEMES.blue
+local BLUE, BLUE_H = THEME.accent, THEME.accent_hover
+local CW, CH = 820, 580
+local FONT = G.font
+local BLUR_OWNER = "b2y-menu"
+local FS = { title = 20, sub = 14, body = 15, meta = 13, btn = 14 }
 
 local osd = mp.create_osd_overlay('ass-events')
-local is_open = false
-local prev_dragging = "yes"
-local hovered_btn = nil
-
--- =====================================================================
--- 【B2Y 面板自訂尺寸與字體設定】
--- 若您日後想將面板調大、調小或縮放字體，可直接在此處修改數值：
--- =====================================================================
-local CW = 820             -- 面板寬度 (預設 720 像素，建議範圍: 600 ~ 950)
-local CH = 600             -- 面板高度 (預設 530 像素，建議範圍: 450 ~ 750)
-local FONT_TITLE = 20      -- 頂部主標題字體大小
-local FONT_SUB = 15        -- 區塊次標題字體大小 (如「當前匹配」、「候選列表」)
-local FONT_BODY = 16       -- 內文字體大小 (搜尋框、影片標題)
-local FONT_META = 14       -- 次要資訊字體大小 (UP主、彈幕數、時長)
-local FONT_BTN = 15        -- 按鈕字體大小 (搜尋、手動匹配、清除彈幕)
--- =====================================================================
-
--- Windows 食指指標
-local user32 = nil
-local hHand = nil
-local hArrow = nil
-pcall(function()
-    local ffi = require("ffi")
-    if ffi.os == "Windows" then
-        ffi.cdef[[
-            void* LoadCursorA(void* hInstance, int lpCursorName);
-            void* SetCursor(void* hCursor);
-        ]]
-        user32 = ffi.load("user32.dll")
-        hHand = user32.LoadCursorA(nil, 32649)   -- IDC_HAND
-        hArrow = user32.LoadCursorA(nil, 32512)  -- IDC_ARROW
-    end
-end)
-
-local function set_pointer_cursor(is_hand)
-    if user32 then
-        if is_hand and hHand then
-            user32.SetCursor(hHand)
-        elseif hArrow then
-            user32.SetCursor(hArrow)
-        end
-    end
-end
+osd.z = 2500
+local is_open, hovered_btn, buttons, drag_saved = false, nil, {}, {}
+local close_menu
 
 local function get_card_pos()
-    local ww, wh = mp.get_osd_size()
-    if not ww or ww == 0 then ww, wh = 1280, 720 end
-    local cur_w = math.min(CW, ww - 24)
-    local cur_h = math.min(CH, wh - 24)
-    local x0 = math.max(12, math.floor((ww - cur_w) / 2))
-    local y0 = math.max(12, math.floor((wh - cur_h) / 2))
-    return x0, y0, cur_w, cur_h, ww, wh
+    local ww, wh = ui.get_osd_size()
+    local w, h = math.min(CW, ww - 28), math.min(CH, wh - 28)
+    return math.max(14, math.floor((ww - w) / 2)), math.max(14, math.floor((wh - h) / 2)), w, h, ww, wh
 end
 
--- 安全 UTF-8 字串長度截斷，絕不斷在多位元組字元中間
-local function utf8_truncate(str, max_chars)
-    if not str or str == "" then return "" end
-    local ulen = 0
-    local byte_pos = 1
-    local len = #str
-    while byte_pos <= len do
-        ulen = ulen + 1
-        local b = str:byte(byte_pos)
-        local step = 1
-        if b >= 0xF0 then step = 4
-        elseif b >= 0xE0 then step = 3
-        elseif b >= 0xC0 then step = 2
-        end
-        if ulen > max_chars then
-            return str:sub(1, byte_pos - 1) .. "..."
-        end
-        byte_pos = byte_pos + step
-    end
-    return str
+local function extract_clip_bili(s)
+    if not s or s == "" then return nil end
+    local bv = s:match("bilibili%.com/video/([Bb][Vv]1[%w]+)")
+        or s:match("^([Bb][Vv]1[%w]+)%f[%W]")
+        or s:match("[^%w]([Bb][Vv]1[%w]+)%f[%W]")
+    if bv and #bv == 12 then return bv end
+    return s:match("bilibili%.com/video/([Aa][Vv]%d+)")
+        or s:match("^([Aa][Vv]%d%d%d%d%d+)%f[%W]")
+        or s:match("[^%w]([Aa][Vv]%d%d%d%d%d+)%f[%W]")
 end
 
-local buttons = {}
-local close_menu -- 前置宣告
+local function add_zone(id, x, y, w, h, bvid)
+    buttons[#buttons + 1] = { id = id, bvid = bvid, x1 = x, y1 = y, x2 = x + w, y2 = y + h }
+end
 
 local function render_menu()
     if not is_open then
-        osd.hidden = true
-        osd.data = ''
-        osd:update()
+        osd.hidden = true; osd.data = ''; osd:update()
         return
     end
 
+    local ok, err = pcall(function()
     local x0, y0, w, h, ww, wh = get_card_pos()
+    local lines = {}
     buttons = {}
-    local ass = assdraw.ass_new()
 
-    -- 1. 半透明暗色背景遮罩 (覆蓋全視窗)
-    ass:new_event()
-    ass:append("{\\an7\\pos(0,0)\\bord0\\shad0\\1c&H000000&\\1a&H70&}")
-    ass:draw_start()
-    ass:rect_cw(0, 0, ww, wh)
-    ass:draw_stop()
+    ui.set_glass_blur(BLUR_OWNER, { { x = x0, y = y0, w = w, h = h, r = 22, rx = ww, ry = wh } })
+    ui.draw_scrim(lines, ww, wh)
+    ui.draw_glass_panel(lines, x0, y0, w, h, 22)
 
-    -- 2. 卡片外框與深色本體
-    ass:new_event()
-    ass:append("{\\an7\\pos(0,0)\\bord1\\3c&H444444&\\1c&H1e1e1e&\\1a&H08&\\3a&H30&}")
-    ass:draw_start()
-    ass:round_rect_cw(x0, y0, x0 + w, y0 + h, 12)
-    ass:draw_stop()
+    local pad = 24
+    local cw_inner = w - pad * 2
+    local sx = x0 + pad
 
-    -- 3. 頂部標題與關閉按鈕
-    ass:new_event()
-    ass:append(string.format("{\\an4\\pos(%d,%d)\\bord0\\shad0\\fs%d\\b1\\fnMicrosoft JhengHei\\1c&HFFFFFF&}B站彈幕 (B2Y 跨平台匹配)", x0 + 22, y0 + 26, FONT_TITLE))
+    -- Header
+    ui.draw_text(lines, sx, y0 + 30, "B站彈幕 (B2Y 跨平台匹配)", { an = 4, font = FONT, fs = FS.title, bold = true, color = G.text })
+    ui.draw_glass_close_btn(lines, x0 + w - pad - 15, y0 + 30, 30, hovered_btn == "close")
+    add_zone("close", x0 + w - pad - 32, y0 + 13, 34, 34)
+    ui.draw_glass_divider(lines, sx, y0 + 54, cw_inner)
 
-    local close_is_h = (hovered_btn == "close")
-    local close_col = close_is_h and "\\1c&HD8A000&\\b1" or "\\1c&H888888&\\b0"
-    ass:new_event()
-    ass:append(string.format("{\\an5\\pos(%d,%d)\\bord0\\shad0\\fs%d\\fnMicrosoft JhengHei%s}✕", x0 + w - 24, y0 + 26, FONT_TITLE + 2, close_col))
-    table.insert(buttons, { id = "close", x = x0 + w - 44, y = y0 + 10, w = 36, h = 36 })
+    local info = mp.get_property_native("user-data/b2y/info") or {}
+    local yt_title = info.yt_title or mp.get_property("media-title") or "未獲取到影片標題"
+    local search_kw = info.search_query or yt_title
 
-    -- 取得當前數據
-    local b2y_info = mp.get_property_native("user-data/b2y/info") or {}
-    local yt_title = b2y_info.yt_title or mp.get_property("media-title") or "未獲取到影片標題"
-    local search_kw = b2y_info.search_query or yt_title
+    -- Search bar
+    local sy, s_btn_w, sh = y0 + 68, 96, 42
+    local sb_w = cw_inner - s_btn_w - 10
+    ui.draw_glass_card(lines, sx, sy, sb_w, sh, G.r_card)
+    ui.draw_text(lines, sx + 14, sy + sh / 2, ui.utf8_truncate(search_kw, 36), { an = 4, font = FONT, fs = FS.body, color = G.text })
+    ui.draw_glass_button(lines, sx + sb_w + 10, sy, s_btn_w, sh, "搜尋", {
+        variant = "primary", hovered = (hovered_btn == "search"), fs = FS.btn, r = G.r_card, font = FONT, bold = true,
+        accent = BLUE, accent_hover = BLUE_H,
+    })
+    add_zone("search", sx + sb_w + 10, sy, s_btn_w, sh)
+    ui.draw_text(lines, sx + 2, sy + sh + 13, "按當前標題搜尋 B 站影片", { an = 4, font = FONT, fs = 12, color = G.text_dim })
 
-    -- 4. 搜尋列（輸入框 + 搜尋按鈕）
-    local s_box_x = x0 + 20
-    local s_box_y = y0 + 52
-    local s_btn_w = 90
-    local s_box_w = w - 40 - s_btn_w - 10
-    local s_box_h = 42
-
-    -- 搜尋框本體
-    ass:new_event()
-    ass:append("{\\an7\\pos(0,0)\\bord1\\3c&H3a3a3a&\\1c&H2b2b2b&\\1a&H10&}")
-    ass:draw_start()
-    ass:round_rect_cw(s_box_x, s_box_y, s_box_x + s_box_w, s_box_y + s_box_h, 6)
-    ass:draw_stop()
-
-    ass:new_event()
-    ass:append(string.format("{\\an4\\pos(%d,%d)\\bord0\\shad0\\fs%d\\fnMicrosoft JhengHei\\1c&HE0E0E0&}%s", s_box_x + 12, s_box_y + s_box_h / 2, FONT_BODY, utf8_truncate(search_kw, 34)))
-
-    -- 搜尋按鈕
-    local s_btn_x = s_box_x + s_box_w + 10
-    local s_btn_is_h = (hovered_btn == "search")
-    local s_btn_bg = s_btn_is_h and "\\1c&HF5B500&" or "\\1c&HD8A000&"
-    ass:new_event()
-    ass:append("{\\an7\\pos(0,0)\\bord0" .. s_btn_bg .. "}")
-    ass:draw_start()
-    ass:round_rect_cw(s_btn_x, s_box_y, s_btn_x + s_btn_w, s_box_y + s_box_h, 6)
-    ass:draw_stop()
-
-    ass:new_event()
-    ass:append(string.format("{\\an5\\pos(%d,%d)\\bord0\\shad0\\fs%d\\b1\\fnMicrosoft JhengHei\\1c&HFFFFFF&}搜尋", s_btn_x + s_btn_w / 2, s_box_y + s_box_h / 2, FONT_BTN))
-    table.insert(buttons, { id = "search", x = s_btn_x, y = s_box_y, w = s_btn_w, h = s_box_h })
-
-    ass:new_event()
-    ass:append(string.format("{\\an4\\pos(%d,%d)\\bord0\\shad0\\fs%d\\fnMicrosoft JhengHei\\1c&H888888&}按當前標題搜尋 B 站影片", s_box_x, s_box_y + s_box_h + 12, FONT_META - 1))
-
-    -- 5. 當前匹配狀態卡片
-    local status_y = s_box_y + s_box_h + 28
-    local status_h = 92
-    local is_matched = (b2y_info.status == "ok" or b2y_info.status == "bilibili_native")
-    local st_border = is_matched and "\\3c&H82D400&" or "\\3c&H2AA6FE&"
-    local st_bg = is_matched and "\\1c&H1c2620&" or "\\1c&H26221c&"
-
-    ass:new_event()
-    ass:append("{\\an7\\pos(0,0)\\bord1" .. st_border .. st_bg .. "\\1a&H10&}")
-    ass:draw_start()
-    ass:round_rect_cw(s_box_x, status_y, s_box_x + w - 40, status_y + status_h, 8)
-    ass:draw_stop()
-
-    if is_matched then
-        ass:new_event()
-        ass:append(string.format("{\\an4\\pos(%d,%d)\\bord0\\shad0\\fs%d\\b1\\fnMicrosoft JhengHei\\1c&H82D400&}● 當前已匹配 B 站影片：", s_box_x + 14, status_y + 18, FONT_SUB))
-        local t_show = utf8_truncate(b2y_info.title or b2y_info.bvid or "", 38)
-        ass:new_event()
-        ass:append(string.format("{\\an4\\pos(%d,%d)\\bord0\\shad0\\fs%d\\b1\\fnMicrosoft JhengHei\\1c&HFFFFFF&}%s", s_box_x + 14, status_y + 44, FONT_BODY, t_show))
-        local sub_info = string.format("稿件：%s ｜ UP：%s ｜ 彈幕：%s 條 ｜ 時長：%s", 
-            b2y_info.bvid or "未知", b2y_info.author or "未知", tostring(b2y_info.danmaku or 0), b2y_info.duration or "--:--")
-        ass:new_event()
-        ass:append(string.format("{\\an4\\pos(%d,%d)\\bord0\\shad0\\fs%d\\fnMicrosoft JhengHei\\1c&HAAAAAA&}%s", s_box_x + 14, status_y + 70, FONT_META, sub_info))
+    -- Current match status card
+    local st_y, st_h = sy + sh + 30, 94
+    local matched = (info.status == "ok" or info.status == "bilibili_native")
+    local st_col = matched and G.ok or G.warn
+    ui.draw_glass_card(lines, sx, st_y, cw_inner, st_h, G.r_card, {
+        fill_color = st_col, fill_alpha = "E8",
+        border_color = st_col, border_alpha = "88",
+    })
+    if matched then
+        ui.draw_text(lines, sx + 16, st_y + 20, "● 當前已匹配 B 站影片", { an = 4, font = FONT, fs = FS.sub, bold = true, color = G.ok })
+        ui.draw_text(lines, sx + 16, st_y + 46, ui.utf8_truncate(info.title or info.bvid or "", 40), { an = 4, font = FONT, fs = FS.body, bold = true, color = G.text })
+        local sub = string.format("稿件：%s ｜ UP：%s ｜ 彈幕：%s 條 ｜ 時長：%s",
+            info.bvid or "未知", info.author or "未知", tostring(info.danmaku or 0), info.duration or "--:--")
+        ui.draw_text(lines, sx + 16, st_y + 72, sub, { an = 4, font = FONT, fs = FS.meta, color = G.text_muted })
     else
-        ass:new_event()
-        ass:append(string.format("{\\an4\\pos(%d,%d)\\bord0\\shad0\\fs%d\\b1\\fnMicrosoft JhengHei\\1c&H2AA6FE&}○ 未匹配到B站視頻，可搜尋標題或輸入視頻連結", s_box_x + 14, status_y + 28, FONT_SUB))
-        ass:new_event()
-        ass:append(string.format("{\\an4\\pos(%d,%d)\\bord0\\shad0\\fs%d\\fnMicrosoft JhengHei\\1c&HAAAAAA&}%s", s_box_x + 14, status_y + 58, FONT_META, b2y_info.message or "點選下方候選影片切換，或使用剪貼簿手動匹配"))
+        ui.draw_text(lines, sx + 16, st_y + 30, "○ 未匹配到 B 站影片，可搜尋標題或貼上連結", { an = 4, font = FONT, fs = FS.sub, bold = true, color = G.warn })
+        ui.draw_text(lines, sx + 16, st_y + 60, info.message or "點選下方候選影片切換，或複製 B 站連結後點擊手動匹配", { an = 4, font = FONT, fs = FS.meta, color = G.text_muted })
     end
 
-    -- 6. 候選影片清單（點選即換）
-    local cand_title_y = status_y + status_h + 18
-    ass:new_event()
-    ass:append(string.format("{\\an4\\pos(%d,%d)\\bord0\\shad0\\fs%d\\b1\\fnMicrosoft JhengHei\\1c&HE0E0E0&}B 站候選影片列表 (滑鼠點選立即更換彈幕)：", s_box_x, cand_title_y, FONT_SUB))
-
-    local cand_y = cand_title_y + 16
-    local candidates = b2y_info.candidates or {}
-    if #candidates == 0 then
-        ass:new_event()
-        ass:append("{\\an7\\pos(0,0)\\bord1\\3c&H2f2f2f&\\1c&H232323&}")
-        ass:draw_start()
-        ass:round_rect_cw(s_box_x, cand_y, s_box_x + w - 40, cand_y + 44, 6)
-        ass:draw_stop()
-
-        ass:new_event()
-        ass:append(string.format("{\\an5\\pos(%d,%d)\\bord0\\shad0\\fs%d\\fnMicrosoft JhengHei\\1c&H777777&}（暫無候選，點擊上方【搜尋】或複製 B 站連結後點擊下方手動匹配）", s_box_x + (w - 40) / 2, cand_y + 22, FONT_META))
-        cand_y = cand_y + 52
+    -- Candidate list
+    local cand_y = st_y + st_h + 22
+    ui.draw_text(lines, sx, cand_y, "B 站候選影片列表（點選立即更換彈幕）", { an = 4, font = FONT, fs = FS.sub, bold = true, color = G.text_muted })
+    cand_y = cand_y + 18
+    local cands = info.candidates or {}
+    if #cands == 0 then
+        ui.draw_glass_card(lines, sx, cand_y, cw_inner, 48, G.r_card)
+        ui.draw_text(lines, sx + cw_inner / 2, cand_y + 24, "暫無候選，點擊上方「搜尋」或複製 B 站連結後點擊下方「手動匹配」", {
+            an = 5, font = FONT, fs = FS.meta, color = G.text_dim
+        })
     else
-        local show_n = math.min(#candidates, 3)
-        for i = 1, show_n do
-            local c = candidates[i]
-            local c_btn_id = "cand_" .. tostring(i)
-            local is_h = (hovered_btn == c_btn_id)
-            local c_border = is_h and "\\3c&HD8A000&" or "\\3c&H333333&"
-            local c_bg = is_h and "\\1c&H2b3c4a&" or "\\1c&H232323&"
-
-            local item_h = 42
-            ass:new_event()
-            ass:append("{\\an7\\pos(0,0)\\bord1" .. c_border .. c_bg .. "}")
-            ass:draw_start()
-            ass:round_rect_cw(s_box_x, cand_y, s_box_x + w - 40, cand_y + item_h, 6)
-            ass:draw_stop()
-
-            local c_t_col = is_h and "\\1c&HD8A000&\\b1" or "\\1c&HFFFFFF&\\b0"
-            local item_txt = string.format("[%d] %s", i, utf8_truncate(c.title or c.bvid or "", 32))
-            ass:new_event()
-            ass:append(string.format("{\\an4\\pos(%d,%d)\\bord0\\shad0\\fs%d\\fnMicrosoft JhengHei%s}%s", s_box_x + 12, cand_y + item_h / 2, FONT_BODY - 1, c_t_col, item_txt))
-
-            local meta = string.format("%s ｜ %d彈幕 ｜ %s", c.author or "", c.danmaku or 0, c.duration or "")
-            ass:new_event()
-            ass:append(string.format("{\\an6\\pos(%d,%d)\\bord0\\shad0\\fs%d\\fnMicrosoft JhengHei\\1c&H888888&}%s", s_box_x + w - 52, cand_y + item_h / 2, FONT_META, meta))
-
-            table.insert(buttons, { id = c_btn_id, bvid = c.bvid, x = s_box_x, y = cand_y, w = w - 40, h = item_h })
-            cand_y = cand_y + item_h + 8
+        for i = 1, math.min(#cands, 4) do
+            local c = cands[i]
+            local id = "cand_" .. i
+            local is_h = (hovered_btn == id)
+            ui.draw_glass_card(lines, sx, cand_y, cw_inner, 44, G.r_card, {
+                hovered = is_h, accent = BLUE,
+                border_color = is_h and BLUE or nil,
+                border_alpha = is_h and "40" or nil,
+            })
+            ui.draw_text(lines, sx + 14, cand_y + 22, string.format("{\\1c&H%s&\\b1}%d{\\1c&H%s&\\b%d}   %s",
+                is_h and BLUE or G.text_muted, i, is_h and G.text or "EDEFF2", is_h and 1 or 0,
+                ui.ass_escape(ui.utf8_truncate(c.title or c.bvid or "", 34))),
+                { an = 4, font = FONT, fs = FS.body - 1, raw = true })
+            ui.draw_text(lines, sx + cw_inner - 14, cand_y + 22, string.format("%s ｜ %d 彈幕 ｜ %s", c.author or "", c.danmaku or 0, c.duration or ""),
+                { an = 6, font = FONT, fs = FS.meta, color = G.text_muted })
+            add_zone(id, sx, cand_y, cw_inner, 44, c.bvid)
+            cand_y = cand_y + 52
         end
     end
 
-    -- 7. 底部剪貼簿與操作按鈕
-    local bottom_y = y0 + h - 56
-    local clip_text = mp.get_property("clipboard/text") or ""
-    local clip_bv = clip_text:match("([Bb][Vv][%w]+)") or clip_text:match("([Aa][Vv]%d+)")
+    -- Bottom clipboard preview & actions
+    ui.draw_glass_divider(lines, sx, y0 + h - 76, cw_inner)
+    local by, bh, mw, uw = y0 + h - 62, 42, 112, 98
+    local cw_clip = cw_inner - mw - uw - 20
+    local clip_bv = extract_clip_bili(mp.get_property("clipboard/text") or "")
+    ui.draw_glass_card(lines, sx, by, cw_clip, bh, G.r_card, {
+        border_color = clip_bv and BLUE or nil,
+        border_alpha = clip_bv and "66" or nil,
+    })
+    ui.draw_text(lines, sx + 14, by + bh / 2, clip_bv and ("剪貼簿：" .. clip_bv) or "複製 B 站連結 (https://bilibili.com/video/BV...)",
+        { an = 4, font = FONT, fs = FS.meta, bold = clip_bv ~= nil, color = clip_bv and BLUE or G.text_dim })
+    ui.draw_glass_button(lines, sx + cw_clip + 10, by, mw, bh, "手動匹配", {
+        variant = "primary", hovered = (hovered_btn == "manual"), fs = FS.btn, r = G.r_card, font = FONT, bold = true,
+        accent = BLUE, accent_hover = BLUE_H,
+    })
+    add_zone("manual", sx + cw_clip + 10, by, mw, bh)
+    ui.draw_glass_button(lines, sx + cw_clip + mw + 20, by, uw, bh, "清除彈幕", {
+        variant = "danger", hovered = (hovered_btn == "unload"), fs = FS.btn, r = G.r_card, font = FONT
+    })
+    add_zone("unload", sx + cw_clip + mw + 20, by, uw, bh)
 
-    local manual_w = 110
-    local unload_w = 95
-    local b_h = 42
-    local clip_w = w - 40 - manual_w - unload_w - 20
-
-    -- 剪貼簿預覽框
-    ass:new_event()
-    ass:append("{\\an7\\pos(0,0)\\bord1\\3c&H333333&\\1c&H232323&}")
-    ass:draw_start()
-    ass:round_rect_cw(s_box_x, bottom_y, s_box_x + clip_w, bottom_y + b_h, 6)
-    ass:draw_stop()
-
-    if clip_bv then
-        ass:new_event()
-        ass:append(string.format("{\\an4\\pos(%d,%d)\\bord0\\shad0\\fs%d\\b1\\fnMicrosoft JhengHei\\1c&HD8A000&}剪貼簿：%s", s_box_x + 10, bottom_y + b_h / 2, FONT_META, clip_bv))
-    else
-        ass:new_event()
-        ass:append(string.format("{\\an4\\pos(%d,%d)\\bord0\\shad0\\fs%d\\fnMicrosoft JhengHei\\1c&H666666&}https://bilibili.com/video/BV...", s_box_x + 10, bottom_y + b_h / 2, FONT_META))
-    end
-
-    -- 【手動匹配】按鈕
-    local manual_x = s_box_x + clip_w + 10
-    local m_is_h = (hovered_btn == "manual")
-    local m_bg = m_is_h and "\\1c&HF5B500&" or "\\1c&HD8A000&"
-    ass:new_event()
-    ass:append("{\\an7\\pos(0,0)\\bord0" .. m_bg .. "}")
-    ass:draw_start()
-    ass:round_rect_cw(manual_x, bottom_y, manual_x + manual_w, bottom_y + b_h, 6)
-    ass:draw_stop()
-
-    ass:new_event()
-    ass:append(string.format("{\\an5\\pos(%d,%d)\\bord0\\shad0\\fs%d\\b1\\fnMicrosoft JhengHei\\1c&HFFFFFF&}手動匹配", manual_x + manual_w / 2, bottom_y + b_h / 2, FONT_BTN))
-    table.insert(buttons, { id = "manual", x = manual_x, y = bottom_y, w = manual_w, h = b_h })
-
-    -- 【清除彈幕】按鈕
-    local unload_x = manual_x + manual_w + 10
-    local u_is_h = (hovered_btn == "unload")
-    local u_bg = u_is_h and "\\1c&H4a4a4a&" or "\\1c&H363636&"
-    ass:new_event()
-    ass:append("{\\an7\\pos(0,0)\\bord0" .. u_bg .. "}")
-    ass:draw_start()
-    ass:round_rect_cw(unload_x, bottom_y, unload_x + unload_w, bottom_y + b_h, 6)
-    ass:draw_stop()
-
-    ass:new_event()
-    ass:append(string.format("{\\an5\\pos(%d,%d)\\bord0\\shad0\\fs%d\\fnMicrosoft JhengHei\\1c&HCCCCCC&}清除彈幕", unload_x + unload_w / 2, bottom_y + b_h / 2, FONT_BTN))
-    table.insert(buttons, { id = "unload", x = unload_x, y = bottom_y, w = unload_w, h = b_h })
-
-    osd.res_x = ww
-    osd.res_y = wh
-    osd.hidden = false
-    osd.data = ass.text
+    osd.res_x, osd.res_y, osd.z, osd.hidden, osd.data = ww, wh, 2500, false, table.concat(lines, "\n")
     osd:update()
+    end)
+    if not ok then
+        ui.clear_glass_blur(BLUR_OWNER)
+        mp.msg.error("[b2y-menu] render error: " .. tostring(err))
+    end
 end
 
 local function on_mouse_move()
     if not is_open then return end
-    local mx, my = mp.get_mouse_pos()
-    local prev_h = hovered_btn
-    hovered_btn = nil
-
-    for _, btn in ipairs(buttons) do
-        if mx >= btn.x and mx <= btn.x + btn.w and my >= btn.y and my <= btn.y + btn.h then
-            hovered_btn = btn.id
-            break
-        end
-    end
-
-    set_pointer_cursor(hovered_btn ~= nil)
-    if prev_h ~= hovered_btn then
-        render_menu()
-    end
+    local z = ui.hit_test(buttons, mp.get_mouse_pos())
+    local next_h = z and z.id or nil
+    ui.set_cursor(next_h ~= nil)
+    if next_h ~= hovered_btn then hovered_btn = next_h; render_menu() end
 end
 
 local function on_mouse_click()
     if not is_open then return end
     local mx, my = mp.get_mouse_pos()
     local x0, y0, w, h = get_card_pos()
-
-    -- 點選卡片外部自動關閉
-    if mx < x0 or mx > x0 + w or my < y0 or my > y0 + h then
+    if mx < x0 or mx > x0 + w or my < y0 or my > y0 + h then return close_menu() end
+    local z = ui.hit_test(buttons, mx, my)
+    if not z then return end
+    if z.id == "close" then
         close_menu()
-        return
-    end
-
-    for _, btn in ipairs(buttons) do
-        if mx >= btn.x and mx <= btn.x + btn.w and my >= btn.y and my <= btn.y + btn.h then
-            if btn.id == "close" then
-                close_menu()
-            elseif btn.id == "search" then
-                local b2y_info = mp.get_property_native("user-data/b2y/info") or {}
-                local q = b2y_info.search_query or b2y_info.yt_title or mp.get_property("media-title") or ""
-                mp.commandv("script-message", "b2y-search", q)
-                mp.add_timeout(0.5, render_menu)
-            elseif btn.id:match("^cand_") and btn.bvid then
-                mp.osd_message("[B2Y] 正在載入候選彈幕: " .. btn.bvid .. "...", 2.0)
-                mp.commandv("script-message", "b2y-select-candidate", btn.bvid)
-                close_menu()
-            elseif btn.id == "manual" then
-                mp.commandv("script-message", "b2y-manual-clipboard")
-                close_menu()
-            elseif btn.id == "unload" then
-                mp.commandv("script-message", "b2y-unload")
-                close_menu()
-            end
-            return
-        end
+    elseif z.id == "search" then
+        local info = mp.get_property_native("user-data/b2y/info") or {}
+        mp.commandv("script-message", "b2y-search", info.search_query or info.yt_title or mp.get_property("media-title") or "")
+        mp.add_timeout(0.5, render_menu)
+    elseif z.id:match("^cand_") and z.bvid then
+        mp.osd_message("[B2Y] 正在載入候選彈幕: " .. z.bvid .. "...", 2.0)
+        mp.commandv("script-message", "b2y-select-candidate", z.bvid)
+        close_menu()
+    elseif z.id == "manual" then
+        mp.commandv("script-message", "b2y-manual-clipboard"); close_menu()
+    elseif z.id == "unload" then
+        mp.commandv("script-message", "b2y-unload"); close_menu()
     end
 end
 
 close_menu = function()
     if not is_open then return end
-    is_open = false
-    hovered_btn = nil
-    set_pointer_cursor(false)
-
-    pcall(function()
-        mp.set_property("window-dragging", prev_dragging or "yes")
-    end)
-
-    mp.remove_key_binding("b2y_panel_mbtn_left")
-    mp.remove_key_binding("b2y_panel_mouse_move")
-    mp.remove_key_binding("b2y_panel_esc")
-    mp.remove_key_binding("b2y_panel_mbtn_right")
-
-    osd.hidden = true
-    osd.data = ''
-    osd:update()
+    is_open, hovered_btn = false, nil
+    ui.set_cursor(false)
+    ui.clear_glass_blur(BLUR_OWNER)
+    pcall(ui.modal_drag_lock, false, drag_saved)
+    for _, k in ipairs({ "b2y_panel_mbtn_left", "b2y_panel_mouse_move", "b2y_panel_esc", "b2y_panel_mbtn_right" }) do
+        mp.remove_key_binding(k)
+    end
+    osd.hidden = true; osd.data = ''; osd:update()
 end
 
 local function open_menu()
-    is_open = true
-    hovered_btn = nil
-    prev_dragging = mp.get_property("window-dragging", "yes")
-    pcall(function()
-        mp.set_property("window-dragging", "no")
-    end)
-
+    is_open, hovered_btn = true, nil
+    pcall(function() drag_saved = ui.modal_drag_lock(true, drag_saved) end)
     mp.add_forced_key_binding("MBTN_LEFT", "b2y_panel_mbtn_left", on_mouse_click)
     mp.add_forced_key_binding("MOUSE_MOVE", "b2y_panel_mouse_move", on_mouse_move)
     mp.add_forced_key_binding("ESC", "b2y_panel_esc", close_menu)
     mp.add_forced_key_binding("MBTN_RIGHT", "b2y_panel_mbtn_right", close_menu)
-
     render_menu()
 end
 
-local function toggle_menu()
-    if is_open then
-        close_menu()
-    else
-        open_menu()
-    end
-end
+local function toggle_menu() if is_open then close_menu() else open_menu() end end
 
-mp.observe_property("user-data/b2y/info", "native", function()
-    if is_open then render_menu() end
-end)
-
-mp.observe_property("osd-dimensions", "native", function()
-    if is_open then render_menu() end
-end)
-
+mp.observe_property("user-data/b2y/info", "native", function() if is_open then render_menu() end end)
+mp.observe_property("osd-dimensions", "native", function() if is_open then render_menu() end end)
+mp.register_event("end-file", close_menu)
+mp.register_event("shutdown", close_menu)
 mp.add_key_binding("Alt+y", "b2y-toggle-menu", toggle_menu)
 mp.add_key_binding("Ctrl+b", "b2y-toggle-menu-ctrl", toggle_menu)
-
 mp.register_script_message("b2y-open-menu", open_menu)
 mp.register_script_message("b2y-close-menu", close_menu)

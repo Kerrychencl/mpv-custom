@@ -1,41 +1,61 @@
-# Large binaries exceeding GitHub limits
-*.exe
-*.dll
-*.old
-
-# Sensitive user credentials and dynamic cache
-*cookies*
+# 1. Credentials & personal watch history (never upload)
 cookies.txt
+*cookie*.txt
+*.cookies
+*cookies*
 portable_config/cookies.txt
-portable_config/cache/
 portable_config/watch_later/
-portable_config/sponsorblock_shared/sponsorblock.txt
-portable_config/sponsorblock_shared/sponsorblock.py
+watch_later/
 portable_config/file_browser-last_opened_directory
 url-scheme-handler/config.json
 
-# Danmaku cache files
-*.danmaku.xml
-portable_config/scripts/mpv-danmaku/*.xml
-
-# Temporary files, test suite, agent metadata, and python cache
-prove-it/
-.agents/
-__pycache__/
-*.pyc
-*.part
+# 2. Temporary files, caches, test suites & debug logs
 *.log
 *.tmp
+*.temp
+*.bak
+*.old
+*.part
 *.bgra
-mpv_btr_port*.txt
+__pycache__/
+*.pyc
+*.pyo
+portable_config/cache/
+*.danmaku.xml
+portable_config/scripts/mpv-danmaku/*.xml
+portable_config/scripts/mpv-danmaku/*.ass
+portable_config/sponsorblock_shared/sponsorblock.txt
+portable_config/sponsorblock_shared/sponsorblock.py
+*.pack
+*.idx
+_sp_*
+*btr_port*
+*.port
+prove-it/
+.agents/
 
-# Third-party submodule/clone dev files
+# 3. Large binaries, runtimes, media files & screenshots
+*.exe
+*.dll
+*.com
+python/
+_internal/
+*.mp4
+*.mkv
+*.flv
+*.webm
+*.ts
+screenshots/
+mpv-shot*.png
+mpv-shot*.jpg
+mpv-shot*.webp
+
+# 4. OS junk & third-party dev metadata
+Thumbs.db
+Desktop.ini
+.DS_Store
 portable_config/scripts/file-browser/.github/
 portable_config/scripts/file-browser/screenshots/
 portable_config/scripts/file-browser/.gitignore
 portable_config/scripts/file-browser/.luarc.json
 portable_config/scripts/file-browser/AGENTS.md
-
-# Portable Python runtime & yt-dlp onedir runtime
-python/
-_internal/

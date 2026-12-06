@@ -1,903 +1,430 @@
--- Copyright (c) 2022, Eisa AlAwadhi
--- License: BSD 2-Clause License
--- Creator: Eisa AlAwadhi
--- Project: SmartCopyPaste
--- Version: 3.2.1
-
+-- SmartCopyPaste 3.2.1 (Windows optimized)
 local o = {
----------------------------USER CUSTOMIZATION SETTINGS---------------------------
---These settings are for users to manually change some options.
---Changes are recommended to be made in the script-opts directory.
-
-	-----Script Settings----
-	device = 'auto', --'auto' is for automatic device detection, or manually change to: 'windows' or 'mac' or 'linux'
-	linux_copy = 'xclip -silent -selection clipboard -in', --copy command that will be used in Linux. OR write a different command
-	linux_paste = 'xclip -selection clipboard -o', --paste command that will be used in Linux. OR write a different command
-	mac_copy = 'pbcopy', --copy command that will be used in MAC. OR write a different command
-	mac_paste = 'pbpaste', --paste command that will be used in MAC. OR write a different command
-	windows_copy = 'powershell', --'powershell' is for using windows powershell to copy. OR write the copy command, e.g: ' clip'
-	windows_paste = 'powershell', --'powershell' is for using windows powershell to paste. OR write the paste command
-	resume_offset = -0.65, --change to 0 so item resumes from the exact position, or decrease the value so that it gives you a little preview before loading the resume point
-	osd_messages = true, --true is for displaying osd messages when actions occur. Change to false will disable all osd messages generated from this script
-	time_seperator = ' 🕒 ', --Time seperator that will be shown before the saved time in osd messages
-	prefer_filename_over_title = 'local', --Prefers to copy filename over filetitle. Select between 'local', 'protocols', 'all', and 'none'. 'local' prefer filenames for videos that are not protocols. 'protocols' will prefer filenames for protocols only. 'all' will prefer filename over filetitle for both protocols and not protocols videos. 'none' will always use filetitle instead of filename
-	copy_time_method = 'all', --Option to copy time with video, 'none' for disabled, 'all' to copy time for all videos, 'protocols' for copying time only for protocols, 'specifics' to copy time only for websites defined below, 'local' to copy time for videos that are not protocols
-	specific_time_attributes=[[
-	[ ["twitter", "?t=", ""], ["twitch", "?t=", "s"], ["youtube", "&t=", "s"] ]
-	]], --The time attributes which will be added when copying protocols of specific websites from this list. Additional attributes can be added following the same format.
-	protocols_time_attribute = '&t=', --The text that will be copied before the seek time when copying a protocol video from mpv 
-	local_time_attribute = '&time=', --The text that will be copied before the seek time when copying a local video from mpv
-	pastable_time_attributes=[[
-	[" | time="]
-	]], --The time attributes that can be pasted for resume, specific_time_attributes, protocols_time_attribute, local_time_attribute are automatically added
-	copy_keybind=[[
-	["ctrl+c", "ctrl+C", "meta+c", "meta+C"]
-	]], --Keybind that will be used to copy
-	running_paste_behavior = 'playlist', --The priority of paste behavior when a video is running. select between 'playlist', 'timestamp', 'force'.
-	paste_keybind=[[
-	["ctrl+v", "ctrl+V", "meta+v", "meta+V"]
-	]], --Keybind that will be used to paste
-	copy_specific_behavior = 'path', --Copy behavior when using copy_specific_keybind. select between 'title', 'path', 'timestamp', 'path&timestamp'.
-	copy_specific_keybind=[[
-	["ctrl+alt+c", "ctrl+alt+C", "meta+alt+c", "meta+alt+C"]
-	]], --Keybind that will be used to copy based on the copy behavior specified
-	paste_specific_behavior = 'playlist', --Paste behavior when using paste_specific_keybind. select between 'playlist', 'timestamp', 'force'.
-	paste_specific_keybind=[[
-	["ctrl+alt+v", "ctrl+alt+V", "meta+alt+v", "meta+alt+V"]
-	]], --Keybind that will be used to paste based on the paste behavior specified
-	paste_protocols=[[
-	["https?://", "magnet:", "rtmp:", "file:"]
-	]], --add above (after a comma) any protocol you want paste to work with; e.g: ,'ftp://'. Or set it as "" by deleting all defined protocols to make paste works with any protocol.
-	paste_extensions=[[
-	["ac3", "a52", "eac3", "mlp", "dts", "dts-hd", "dtshd", "true-hd", "thd", "truehd", "thd+ac3", "tta", "pcm", "wav", "aiff", "aif",  "aifc", "amr", "awb", "au", "snd", "lpcm", "yuv", "y4m", "ape", "wv", "shn", "m2ts", "m2t", "mts", "mtv", "ts", "tsv", "tsa", "tts", "trp", "adts", "adt", "mpa", "m1a", "m2a", "mp1", "mp2", "mp3", "mpeg", "mpg", "mpe", "mpeg2", "m1v", "m2v", "mp2v", "mpv", "mpv2", "mod", "tod", "vob", "vro", "evob", "evo", "mpeg4", "m4v", "mp4", "mp4v", "mpg4", "m4a", "aac", "h264", "avc", "x264", "264", "hevc", "h265", "x265", "265", "flac", "oga", "ogg", "opus", "spx", "ogv", "ogm", "ogx", "mkv", "mk3d", "mka", "webm", "weba", "avi", "vfw", "divx", "3iv", "xvid", "nut", "flic", "fli", "flc", "nsv", "gxf", "mxf", "wma", "wm", "wmv", "asf", "dvr-ms", "dvr", "wtv", "dv", "hdv", "flv","f4v", "f4a", "qt", "mov", "hdmov", "rm", "rmvb", "ra", "ram", "3ga", "3ga2", "3gpp", "3gp", "3gp2", "3g2", "ay", "gbs", "gym", "hes", "kss", "nsf", "nsfe", "sap", "spc", "vgm", "vgz", "m3u", "m3u8", "pls", "cue",
-	"ase", "art", "bmp", "blp", "cd5", "cit", "cpt", "cr2", "cut", "dds", "dib", "djvu", "egt", "exif", "gif", "gpl", "grf", "icns", "ico", "iff", "jng", "jpeg", "jpg", "jfif", "jp2", "jps", "lbm", "max", "miff", "mng", "msp", "nitf", "ota", "pbm", "pc1", "pc2", "pc3", "pcf", "pcx", "pdn", "pgm", "PI1", "PI2", "PI3", "pict", "pct", "pnm", "pns", "ppm", "psb", "psd", "pdd", "psp", "px", "pxm", "pxr", "qfx", "raw", "rle", "sct", "sgi", "rgb", "int", "bw", "tga", "tiff", "tif", "vtf", "xbm", "xcf", "xpm", "3dv", "amf", "ai", "awg", "cgm", "cdr", "cmx", "dxf", "e2d", "egt", "eps", "fs", "gbr", "odg", "svg", "stl", "vrml", "x3d", "sxd", "v2d", "vnd", "wmf", "emf", "art", "xar", "png", "webp", "jxr", "hdp", "wdp", "cur", "ecw", "iff", "lbm", "liff", "nrrd", "pam", "pcx", "pgf", "sgi", "rgb", "rgba", "bw", "int", "inta", "sid", "ras", "sun", "tga",
-	"torrent"]
-	]], --add above (after a comma) any extension you want paste to work with; e.g: ,'pdf'. Or set it as "" by deleting all defined extension to make paste works with any extension.
-	paste_subtitles=[[
-	["aqt", "gsub", "jss", "sub", "ttxt", "pjs", "psb", "rt", "smi", "slt", "ssf", "srt", "ssa", "ass", "usf", "idx", "vtt"]
-	]], --add above (after a comma) any extension you want paste to attempt to add as a subtitle file, e.g.:'txt'. Or set it as "" by deleting all defined extension to make paste attempt to add any subtitle.
-	
-	-----Time Format Settings-----
-	--in the first parameter, you can define from the available styles: default, hms, hms-full, timestamp, timestamp-concise "default" to show in HH:MM:SS.sss format. "hms" to show in 1h 2m 3.4s format. "hms-full" is the same as hms but keeps the hours and minutes persistent when they are 0. "timestamp" to show the total time as timestamp 123456.700 format. "timestamp-concise" shows the total time in 123456.7 format (shows and hides decimals depending on availability).
-	--in the second parameter, you can define whether to show milliseconds, round them or truncate them. Available options: 'truncate' to remove the milliseconds and keep the seconds. 0 to remove the milliseconds and round the seconds. 1 or above is the amount of milliseconds to display. The default value is 3 milliseconds.
-	--in the third parameter you can define the seperator between hour:minute:second. "default" style is automatically set to ":", "hms", "hms-full" are automatically set to " ". You can define your own. Some examples: ["default", 3, "-"],["hms-full", 5, "."],["hms", "truncate", ":"],["timestamp-concise"],["timestamp", 0],["timestamp", "truncate"],["timestamp", 5]
-	copy_time_format=[[
-	["timestamp-concise"]
-	]],
-	osd_time_format=[[
-	["default", "truncate"]
-	]],
-
----------------------------END OF USER CUSTOMIZATION SETTINGS---------------------------
+    device = 'auto',
+    linux_copy = 'xclip -silent -selection clipboard -in',
+    linux_paste = 'xclip -selection clipboard -o',
+    mac_copy = 'pbcopy',
+    mac_paste = 'pbpaste',
+    windows_copy = 'powershell',
+    windows_paste = 'powershell',
+    resume_offset = -0.65,
+    osd_messages = true,
+    time_seperator = ' 🕒 ',
+    prefer_filename_over_title = 'local',
+    copy_time_method = 'all',
+    specific_time_attributes = '[ ["twitter", "?t=", ""], ["twitch", "?t=", "s"], ["youtube", "&t=", "s"] ]',
+    protocols_time_attribute = '&t=',
+    local_time_attribute = '&time=',
+    pastable_time_attributes = '[" | time="]',
+    copy_keybind = '["ctrl+c", "ctrl+C", "meta+c", "meta+C"]',
+    running_paste_behavior = 'playlist',
+    paste_keybind = '["ctrl+v", "ctrl+V", "meta+v", "meta+V"]',
+    copy_specific_behavior = 'path',
+    copy_specific_keybind = '["ctrl+alt+c", "ctrl+alt+C", "meta+alt+c", "meta+alt+C"]',
+    paste_specific_behavior = 'playlist',
+    paste_specific_keybind = '["ctrl+alt+v", "ctrl+alt+V", "meta+alt+v", "meta+alt+V"]',
+    paste_protocols = '["https?://", "magnet:", "rtmp:", "file:"]',
+    paste_extensions = '["ac3","a52","eac3","mlp","dts","dts-hd","dtshd","true-hd","thd","truehd","thd+ac3","tta","pcm","wav","aiff","aif","aifc","amr","awb","au","snd","lpcm","yuv","y4m","ape","wv","shn","m2ts","m2t","mts","mtv","ts","tsv","tsa","tts","trp","adts","adt","mpa","m1a","m2a","mp1","mp2","mp3","mpeg","mpg","mpe","mpeg2","m1v","m2v","mp2v","mpv","mpv2","mod","tod","vob","vro","evob","evo","mpeg4","m4v","mp4","mp4v","mpg4","m4a","aac","h264","avc","x264","264","hevc","h265","x265","265","flac","oga","ogg","opus","spx","ogv","ogm","ogx","mkv","mk3d","mka","webm","weba","avi","vfw","divx","3iv","xvid","nut","flic","fli","flc","nsv","gxf","mxf","wma","wm","wmv","asf","dvr-ms","dvr","wtv","dv","hdv","flv","f4v","f4a","qt","mov","hdmov","rm","rmvb","ra","ram","3ga","3ga2","3gpp","3gp","3gp2","3g2","ay","gbs","gym","hes","kss","nsf","nsfe","sap","spc","vgm","vgz","m3u","m3u8","pls","cue","ase","art","bmp","blp","cd5","cit","cpt","cr2","cut","dds","dib","djvu","egt","exif","gif","gpl","grf","icns","ico","iff","jng","jpeg","jpg","jfif","jp2","jps","lbm","max","miff","mng","msp","nitf","ota","pbm","pc1","pc2","pc3","pcf","pcx","pdn","pgm","PI1","PI2","PI3","pict","pct","pnm","pns","ppm","psb","psd","pdd","psp","px","pxm","pxr","qfx","raw","rle","sct","sgi","rgb","int","bw","tga","tiff","tif","vtf","xbm","xcf","xpm","3dv","amf","ai","awg","cgm","cdr","cmx","dxf","e2d","egt","eps","fs","gbr","odg","svg","stl","vrml","x3d","sxd","v2d","vnd","wmf","emf","xar","png","webp","jxr","hdp","wdp","cur","ecw","liff","nrrd","pam","pgf","rgba","inta","sid","ras","sun","torrent"]',
+    paste_subtitles = '["aqt","gsub","jss","sub","ttxt","pjs","psb","rt","smi","slt","ssf","srt","ssa","ass","usf","idx","vtt"]',
+    copy_time_format = '["timestamp-concise"]',
+    osd_time_format = '["default", "truncate"]',
 }
 
-(require 'mp.options').read_options(o)
+require('mp.options').read_options(o)
 local utils = require 'mp.utils'
 local msg = require 'mp.msg'
 
-o.copy_keybind = utils.parse_json(o.copy_keybind)
-o.paste_keybind = utils.parse_json(o.paste_keybind)
-o.copy_specific_keybind = utils.parse_json(o.copy_specific_keybind)
-o.paste_specific_keybind = utils.parse_json(o.paste_specific_keybind)
-o.paste_protocols = utils.parse_json(o.paste_protocols)
-o.paste_extensions = utils.parse_json(o.paste_extensions)
-o.paste_subtitles = utils.parse_json(o.paste_subtitles)
-o.specific_time_attributes = utils.parse_json(o.specific_time_attributes)
-o.pastable_time_attributes = utils.parse_json(o.pastable_time_attributes)
-o.copy_time_format = utils.parse_json(o.copy_time_format)
-o.osd_time_format = utils.parse_json(o.osd_time_format)
+for _, k in ipairs({
+    'copy_keybind', 'paste_keybind', 'copy_specific_keybind', 'paste_specific_keybind',
+    'paste_protocols', 'paste_extensions', 'paste_subtitles',
+    'specific_time_attributes', 'pastable_time_attributes', 'copy_time_format', 'osd_time_format',
+}) do
+    o[k] = utils.parse_json(o[k]) or {}
+end
 
-local protocols = {'https?:', 'magnet:', 'rtmps?:', 'smb:', 'ftps?:', 'sftp:'}
-local seekTime = 0
-local clip, clip_time, clip_file, filePath, fileTitle
+local PROTOCOLS = { 'https?:', 'magnet:', 'rtmps?:', 'smb:', 'ftps?:', 'sftp:' }
+local NAKED_URL_PATS = {
+    "(www%.[%w%-_%.%?%.:/%+=&#%%@~%(%),!]+)",
+    "(b23%.tv/[%w%-_]+)",
+    "(bilibili%.com/[%w%-_%.%?%.:/%+=&#%%@~%(%),!]+)",
+    "(youtu%.be/[%w%-_]+)",
+    "(youtube%.com/[%w%-_%.%?%.:/%+=&#%%@~%(%),!]+)",
+}
+
+local clip, clip_time, clip_file, clip_table, filePath, fileTitle
 local clipboard_pasted = false
 
-function has_value(tab, val)
-	for index, value in ipairs(tab) do
-		if value == val then
-			return true
-		end
-	end
-	
-	return false
+local function has_value(tab, val)
+    if not tab then return false end
+    for _, v in ipairs(tab) do if v == val then return true end end
+    return false
 end
 
+local function starts_protocol(tab, val)
+    if not tab or not val then return false end
+    for _, v in ipairs(tab) do if val:find(v) == 1 then return true end end
+    return false
+end
+
+local function contains_ci(pat, val)
+    return pat and val and val:lower():match(pat:lower()) ~= nil
+end
+
+local function file_exists(name)
+    if not name or name == "" then return false end
+    local f = io.open(name, "r")
+    if f then f:close(); return true end
+    return false
+end
+
+local function notify(osd_text, log_text)
+    if o.osd_messages then mp.osd_message(osd_text) end
+    msg.info(log_text or osd_text)
+end
+
+local function make_raw(s)
+    if not s then return nil end
+    return s:gsub('^%s+', ''):gsub('%s+$', ''):gsub('[\n\r]+', ' ')
+end
+
+local function get_extension(path)
+    return path and (path:match('%.([^%.]+)$') or 'nomatch') or 'nomatch'
+end
+
+-- Merge configured time attributes into pastable_time_attributes
 table.insert(o.pastable_time_attributes, o.protocols_time_attribute)
 table.insert(o.pastable_time_attributes, o.local_time_attribute)
-for i = 1, #o.specific_time_attributes do
-	if not has_value(o.pastable_time_attributes, o.specific_time_attributes[i][2]) then
-		table.insert(o.pastable_time_attributes, o.specific_time_attributes[i][2])
-	end
-end
-
-if not o.device or o.device == 'auto' then
-	if os.getenv('windir') ~= nil then
-		o.device = 'windows'
-	elseif os.execute '[ -d "/Applications" ]' == 0 and os.execute '[ -d "/Library" ]' == 0 or os.execute '[ -d "/Applications" ]' == true and os.execute '[ -d "/Library" ]' == true then
-		o.device = 'mac'
-	else
-		o.device = 'linux'
-  end
-end
-
-function starts_protocol(tab, val)
-	for index, value in ipairs(tab) do
-		if (val:find(value) == 1) then
-			return true
-		end
-	end
-	return false
-end
-
-function contain_value(tab, val)
-	if not tab then return end
-	if not val then return end
-
-	for index, value in ipairs(tab) do
-		if value.match(string.lower(val), string.lower(value)) then
-			return true
-		end
-	end
-	
-	return false
-end
-
-function file_exists(name)
-	local f = io.open(name, "r")
-	if f ~= nil then io.close(f) return true else return false end
-end
-
-function format_time(seconds, sep, decimals, style)
-	local function divmod (a, b)
-		return math.floor(a / b), a % b
-	end
-	decimals = decimals == nil and 3 or decimals
-	
-	local s = seconds
-	local h, s = divmod(s, 60*60)
-	local m, s = divmod(s, 60)
-
-	if decimals == 'truncate' then
-		s = math.floor(s)
-		decimals = 0
-		if style == 'timestamp' then
-			seconds = math.floor(seconds)
-		end
-	end
-	
-	if not style or style == '' or style == 'default' then
-		local second_format = string.format("%%0%d.%df", 2+(decimals > 0 and decimals+1 or 0), decimals)
-		sep = sep and sep or ":"
-		return string.format("%02d"..sep.."%02d"..sep..second_format, h, m, s)
-	elseif style == 'hms' or style == 'hms-full' then
-	  sep = sep ~= nil and sep or " "
-	  if style == 'hms-full' or h > 0 then
-		return string.format("%dh"..sep.."%dm"..sep.."%." .. tostring(decimals) .. "fs", h, m, s)
-	  elseif m > 0 then
-		return string.format("%dm"..sep.."%." .. tostring(decimals) .. "fs", m, s)
-	  else
-		return string.format("%." .. tostring(decimals) .. "fs", s)
-	  end
-	elseif style == 'timestamp' then
-		return string.format("%." .. tostring(decimals) .. "f", seconds)
-	elseif style == 'timestamp-concise' then
-		return seconds
-	end
-end
-
-function get_path()
-	local path = mp.get_property('path')
-	if not path then return end
-	
-	local title = mp.get_property('media-title'):gsub("\"", "")
-	
-	if starts_protocol(protocols, path) and o.prefer_filename_over_title == 'protocols' then
-		title = mp.get_property('filename'):gsub("\"", "")
-	elseif not starts_protocol(protocols, path) and o.prefer_filename_over_title == 'local' then
-		title = mp.get_property('filename'):gsub("\"", "")
-	elseif o.prefer_filename_over_title == 'all' then
-		title = mp.get_property('filename'):gsub("\"", "")
-	end
-	
-	return path, title
-end
-
-function bind_keys(keys, name, func, opts)
-	if not keys then
-		mp.add_forced_key_binding(keys, name, func, opts)
-		return
-	end
-	
-	for i = 1, #keys do
-		if i == 1 then 
-			mp.add_forced_key_binding(keys[i], name, func, opts)
-		else
-			mp.add_forced_key_binding(keys[i], name .. i, func, opts)
-		end
-	end
-end
-
-function handleres(res, args)
-	if not res.error and res.status == 0 then
-		return res.stdout
-	else
-		msg.error("There was an error getting "..o.device.." clipboard: ")
-		msg.error("  Status: "..(res.status or ""))
-		msg.error("  Error: "..(res.error or ""))
-		msg.error("  stdout: "..(res.stdout or ""))
-		msg.error("args: "..utils.to_string(args))
-		return ''
-	end
-end
-
-function os.capture(cmd)
-  local f = assert(io.popen(cmd, 'r'))
-  local s = assert(f:read('*a'))
-  f:close()
-  return s
-end
-
-function make_raw(s)
-	if not s then return end
-	s = string.gsub(s, '^%s+', '')
-	s = string.gsub(s, '%s+$', '')
-	s = string.gsub(s, '[\n\r]+', ' ')
-	return s
-end
-
-function get_extension(path)
-	if not path then return end
-
-    match = string.match(path, '%.([^%.]+)$' )
-    if match == nil then
-        return 'nomatch'
-    else
-        return match
+for _, spec in ipairs(o.specific_time_attributes) do
+    if not has_value(o.pastable_time_attributes, spec[2]) then
+        table.insert(o.pastable_time_attributes, spec[2])
     end
 end
 
-
-function get_specific_attribute(target_path)
-		local pre_attribute = ''
-		local after_attribute = ''
-		if not starts_protocol(protocols, target_path) then
-			pre_attribute = o.local_time_attribute
-		elseif starts_protocol(protocols, target_path) then
-			pre_attribute = o.protocols_time_attribute
-			for i = 1, #o.specific_time_attributes do
-				if contain_value({o.specific_time_attributes[i][1]}, target_path) then
-					pre_attribute = o.specific_time_attributes[i][2]
-					after_attribute = o.specific_time_attributes[i][3]
-					break
-				end
-			end
-		end
-	return pre_attribute, after_attribute
+local function format_time(seconds, sep, decimals, style)
+    if decimals == nil then decimals = 3 end
+    local h = math.floor(seconds / 3600)
+    local m = math.floor((seconds % 3600) / 60)
+    local s = seconds % 60
+    if decimals == 'truncate' then
+        s, decimals = math.floor(s), 0
+        if style == 'timestamp' then seconds = math.floor(seconds) end
+    end
+    if not style or style == '' or style == 'default' then
+        local sf = string.format("%%0%d.%df", 2 + (decimals > 0 and decimals + 1 or 0), decimals)
+        return string.format("%02d%s%02d%s" .. sf, h, sep or ":", m, sep or ":", s)
+    elseif style == 'hms' or style == 'hms-full' then
+        sep = sep ~= nil and sep or " "
+        local fmt = "%." .. tostring(decimals) .. "fs"
+        if style == 'hms-full' or h > 0 then return string.format("%dh%s%dm%s" .. fmt, h, sep, m, sep, s)
+        elseif m > 0 then return string.format("%dm%s" .. fmt, m, sep, s)
+        else return string.format(fmt, s) end
+    elseif style == 'timestamp' then
+        return string.format("%." .. tostring(decimals) .. "f", seconds)
+    elseif style == 'timestamp-concise' then
+        return seconds
+    end
 end
 
-function get_time_attribute(target_path)
-	local pre_attribute = ''
-	for i = 1, #o.pastable_time_attributes do
-		if contain_value({o.pastable_time_attributes[i]}, target_path) then
-			pre_attribute = o.pastable_time_attributes[i]
-			break
-		end
-	end
-	return pre_attribute
+local function fmt_osd(t) return format_time(t, o.osd_time_format[3], o.osd_time_format[2], o.osd_time_format[1]) end
+local function fmt_copy(t) return format_time(t, o.copy_time_format[3], o.copy_time_format[2], o.copy_time_format[1]) end
+
+local function get_path()
+    local path = mp.get_property('path')
+    if not path then return end
+    local is_proto = starts_protocol(PROTOCOLS, path)
+    local use_fn = o.prefer_filename_over_title == 'all'
+        or (is_proto and o.prefer_filename_over_title == 'protocols')
+        or (not is_proto and o.prefer_filename_over_title == 'local')
+    local title = (mp.get_property(use_fn and 'filename' or 'media-title') or ''):gsub('"', '')
+    return path, title
 end
 
-
-function get_clipboard()
-	local clipboard
-	-- 優先嘗試 MPV 內建剪貼簿屬性（毫秒級讀取）
-	local native_clip = mp.get_property("clipboard/text")
-	if native_clip and native_clip:match("%S") then
-		return native_clip
-	end
-	if o.device == 'linux' then
-		clipboard = os.capture(o.linux_paste)
-		return clipboard
-	elseif o.device == 'windows' then
-		if o.windows_paste == 'powershell' then
-			local args = {
-				'powershell', '-NoProfile', '-Command', [[& {
-					Trap {
-						Write-Error -ErrorRecord $_
-						Exit 1
-					}
-					$clip = Get-Clipboard -Raw -Format Text -TextFormatType UnicodeText
-					if (-not $clip) {
-						$clip = Get-Clipboard -Raw -Format FileDropList
-					}
-					$u8clip = [System.Text.Encoding]::UTF8.GetBytes($clip)
-					[Console]::OpenStandardOutput().Write($u8clip, 0, $u8clip.Length)
-				}]]
-			}
-			return handleres(utils.subprocess({ args =  args, cancellable = false }), args)
-		else
-			clipboard = os.capture(o.windows_paste)
-			return clipboard
-		end
-	elseif o.device == 'mac' then
-		clipboard = os.capture(o.mac_paste)
-		return clipboard
-	end
-	return ''
+local function get_specific_attribute(target)
+    if not starts_protocol(PROTOCOLS, target) then return o.local_time_attribute, '' end
+    for _, spec in ipairs(o.specific_time_attributes) do
+        if contains_ci(spec[1], target) then return spec[2], spec[3] end
+    end
+    return o.protocols_time_attribute, ''
 end
 
-
-function set_clipboard(text)
-	local pipe
-	if o.device == 'linux' then
-		pipe = io.popen(o.linux_copy, 'w')
-		pipe:write(text)
-		pipe:close()
-	elseif o.device == 'windows' then
-		if o.windows_copy == 'powershell' then
-			local res = utils.subprocess({ args = {
-				'powershell', '-NoProfile', '-Command', string.format([[& {
-					Trap {
-						Write-Error -ErrorRecord $_
-						Exit 1
-					}
-					Add-Type -AssemblyName PresentationCore
-					[System.Windows.Clipboard]::SetText('%s')
-				}]], text)
-			} })
-		else
-			pipe = io.popen(o.windows_copy,'w')
-			pipe:write(text)
-			pipe:close()
-		end
-	elseif o.device == 'mac' then
-		pipe = io.popen(o.mac_copy,'w')
-		pipe:write(text)
-		pipe:close()
-	end
-	return ''
+local function get_time_attribute(target)
+    for _, attr in ipairs(o.pastable_time_attributes) do
+        if contains_ci(attr, target) then return attr end
+    end
+    return ''
 end
 
-function parse_clipboard(text)
-	if not text then return end
-	
-	-- 智能提取：若剪貼簿中包含任何網址（包含任何前後附帶的分享文案），提煉為純網址
-	local found_url = text:match("(https?://[%w-_%.%?%.:/%+=&#%%]+)")
-	if not found_url then
-		local naked_url = text:match("(www%.[%w-_%.%?%.:/%+=&#%%]+)") or text:match("(b23%.tv/[%w-_]+)") or text:match("(bilibili%.com/[%w-_%.%?%.:/%+=&#%%]+)") or text:match("(youtu%.be/[%w-_]+)") or text:match("(youtube%.com/[%w-_%.%?%.:/%+=&#%%]+)")
-		if naked_url then
-			found_url = "https://" .. naked_url
-		end
-	end
-	if found_url then
-		text = found_url
-	end
-
-	local clip, clip_file, clip_time, pre_attribute
-	local clip_table = {}
-	clip = text
-
-
-	for c in clip:gmatch("[^\n\r]+") do --3.2.1# fix for #80 , accidentally additional "+" was added to the gmatch
-		local c_pre_attribute, c_clip_file, c_clip_time, c_clip_extension
-		c = make_raw(c)
-		-- 智能 URL 提取：無論剪貼簿前後帶有何種中文分享文案或空格，自動提煉出乾淨網址
-		local embedded_url = c:match("(https?://[%w-_%.%?%.:/%+=&#%%]+)")
-		if not embedded_url then
-			local naked_url = c:match("(www%.[%w-_%.%?%.:/%+=&#%%]+)") or c:match("(b23%.tv/[%w-_]+)") or c:match("(bilibili%.com/[%w-_%.%?%.:/%+=&#%%]+)") or c:match("(youtu%.be/[%w-_]+)") or c:match("(youtube%.com/[%w-_%.%?%.:/%+=&#%%]+)")
-			if naked_url then
-				embedded_url = "https://" .. naked_url
-			end
-		end
-		if embedded_url then
-			c = embedded_url
-		end
-		
-		if starts_protocol(protocols, c) then --3.2# handle protocols to allow for space as a seperator
-			for c_protocols in c:gmatch("[^%s]+") do --3.2# loop iterator using space
-				if starts_protocol(protocols, c_protocols) then --3.2# check if it starts with protocols again after a space
-					c_pre_attribute = get_time_attribute(c)
-					if string.match(c, '(.*)'..c_pre_attribute) then
-						c_clip_file = string.match(c_protocols, '(.*)'..c_pre_attribute)
-						c_clip_time = tonumber(string.match(c_protocols, c_pre_attribute..'(%d*%.?%d*)'))
-					elseif string.match(c, '^\"(.*)\"$') then
-						c_clip_file = string.match(c, '^\"(.*)\"$')
-					else
-						c_clip_file = c_protocols
-					end			
-					c_clip_extension = get_extension(c_clip_file)
-					table.insert(clip_table, {c_clip_file, c_clip_time, c_clip_extension})
-				end
-			end
-		else --3.2# otherwise continue as usual with new line seperators only
-			c_pre_attribute = get_time_attribute(c)
-			if string.match(c, '(.*)'..c_pre_attribute) then
-				c_clip_file = string.match(c, '(.*)'..c_pre_attribute)
-				c_clip_time = tonumber(string.match(c, c_pre_attribute..'(%d*%.?%d*)'))
-			elseif string.match(c, '^\"(.*)\"$') then
-				c_clip_file = string.match(c, '^\"(.*)\"$')
-			else
-				c_clip_file = c
-			end
-			
-			c_clip_extension = get_extension(c_clip_file)
-			table.insert(clip_table, {c_clip_file, c_clip_time, c_clip_extension})
-		end
-	end
-
-	clip = make_raw(clip)
-	pre_attribute = get_time_attribute(clip)
-
-	if string.match(clip, '(.*)'..pre_attribute) then
-		clip_file = string.match(clip, '(.*)'..pre_attribute)
-		clip_time = tonumber(string.match(clip, pre_attribute..'(%d*%.?%d*)'))
-	elseif string.match(clip, '^\"(.*)\"$') then
-		clip_file = string.match(clip, '^\"(.*)\"$')
-	else
-		clip_file = clip
-	end
-
-	return clip, clip_file, clip_time, clip_table
+local function get_clipboard()
+    local native = mp.get_property("clipboard/text")
+    if native and native:match("%S") then return native end
+    if o.windows_paste == 'powershell' then
+        local res = mp.command_native({
+            name = 'subprocess', playback_only = false, capture_stdout = true,
+            args = { 'powershell', '-NoProfile', '-Command', [[& {
+                Trap { Write-Error -ErrorRecord $_; Exit 1 }
+                $clip = Get-Clipboard -Raw -Format Text -TextFormatType UnicodeText
+                if (-not $clip) { $clip = Get-Clipboard -Raw -Format FileDropList }
+                $u8 = [System.Text.Encoding]::UTF8.GetBytes($clip)
+                [Console]::OpenStandardOutput().Write($u8, 0, $u8.Length)
+            }]] },
+        })
+        if res and not res.error and res.status == 0 then return res.stdout or '' end
+        msg.error("Error getting Windows clipboard: " .. tostring(res and (res.error or res.status)))
+        return ''
+    end
+    local f = io.popen(o.windows_paste, 'r')
+    if not f then return '' end
+    local s = f:read('*a') or ''
+    f:close()
+    return s
 end
 
-function copy()
-	if filePath ~= nil then
-		if o.copy_time_method == 'none' or copy_time_method == '' then
-			copy_specific('path')
-			return
-		elseif o.copy_time_method == 'protocols' and not starts_protocol(protocols, filePath) then
-			copy_specific('path')
-			return
-		elseif o.copy_time_method == 'local' and starts_protocol(protocols, filePath) then
-			copy_specific('path')
-			return
-		elseif o.copy_time_method == 'specifics' then
-			if not starts_protocol(protocols, filePath) then
-				copy_specific('path')
-				return
-			else
-				for i = 1, #o.specific_time_attributes do
-					if contain_value({o.specific_time_attributes[i][1]}, filePath) then
-						copy_specific('path&timestamp')
-						return
-					end
-				end
-				copy_specific('path')
-				return
-			end
-		else
-			copy_specific('path&timestamp')
-			return
-		end
-	else
-		if o.osd_messages == true then
-			mp.osd_message('Failed to Copy\nNo Video Found')
-		end
-		msg.info('Failed to copy, no video found')
-	end
+local function set_clipboard(text)
+    local str = tostring(text or "")
+    if mp.set_property("clipboard/text", str) then return end
+    if o.windows_copy == 'powershell' then
+        mp.command_native({
+            name = 'subprocess', playback_only = false,
+            args = { 'powershell', '-NoProfile', '-Command', string.format(
+                "Add-Type -AssemblyName PresentationCore; [System.Windows.Clipboard]::SetText('%s')",
+                str:gsub("'", "''")) },
+        })
+    else
+        local pipe = io.popen(o.windows_copy, 'w')
+        if pipe then pipe:write(str); pipe:close() end
+    end
 end
 
-
-function copy_specific(action)
-	if not action then return end
-
-	if filePath == nil then
-		if o.osd_messages == true then
-			mp.osd_message('Failed to Copy\nNo Video Found')
-		end
-		msg.info("Failed to copy, no video found")
-		return
-	else
-		if action == 'title' then
-			if o.osd_messages == true then
-				mp.osd_message("Copied:\n"..fileTitle)
-			end
-			set_clipboard(fileTitle)
-			msg.info("Copied the below into clipboard:\n"..fileTitle)
-		end
-		if action == 'path' then
-			if o.osd_messages == true then
-				mp.osd_message("Copied:\n"..filePath)
-			end
-			set_clipboard(filePath)
-			msg.info("Copied the below into clipboard:\n"..filePath)
-		end
-		if action == 'timestamp' then
-			local pre_attribute, after_attribute = get_specific_attribute(filePath)
-			local video_time = mp.get_property_number('time-pos')
-			if o.osd_messages == true then
-				mp.osd_message("Copied"..o.time_seperator..format_time(video_time, o.osd_time_format[3], o.osd_time_format[2], o.osd_time_format[1]))
-			end
-			set_clipboard(pre_attribute..format_time(video_time, o.copy_time_format[3], o.copy_time_format[2], o.copy_time_format[1])..after_attribute)
-			msg.info('Copied the below into clipboard:\n'..pre_attribute..format_time(video_time, o.copy_time_format[3], o.copy_time_format[2], o.copy_time_format[1])..after_attribute)
-		end
-		if action == 'path&timestamp' then
-			local pre_attribute, after_attribute = get_specific_attribute(filePath)
-			local video_time = mp.get_property_number('time-pos')
-			if o.osd_messages == true then
-				mp.osd_message("Copied:\n" .. fileTitle .. o.time_seperator .. format_time(video_time, o.osd_time_format[3], o.osd_time_format[2], o.osd_time_format[1]))
-			end
-			set_clipboard(filePath..pre_attribute..format_time(video_time, o.copy_time_format[3], o.copy_time_format[2], o.copy_time_format[1])..after_attribute)
-			msg.info('Copied the below into clipboard:\n'..filePath..pre_attribute..format_time(video_time, o.copy_time_format[3], o.copy_time_format[2], o.copy_time_format[1])..after_attribute)
-		end
-	end
+local function split_item(str, attr)
+    if attr ~= '' and str:match('(.*)' .. attr) then
+        return str:match('(.*)' .. attr), tonumber(str:match(attr .. '(%d*%.?%d*)'))
+    end
+    return str:match('^"(.*)"$') or str, nil
 end
 
-function trigger_paste_action(action)
-	if not action then return end
-	
-	if action == 'load-file' then
-		filePath = clip_file
-		if o.osd_messages == true then
-			if clip_time ~= nil then
-				mp.osd_message("Pasted:\n"..clip_file .. o.time_seperator .. format_time(clip_time, o.osd_time_format[3], o.osd_time_format[2], o.osd_time_format[1]))
-			else
-				mp.osd_message("Pasted:\n"..clip_file)
-			end
-		end
-		mp.commandv('loadfile', clip_file)
-		clipboard_pasted = true
-		
-		if clip_time ~= nil then
-			msg.info("Pasted the below file into mpv:\n"..clip_file .. format_time(clip_time))
-		else
-			msg.info("Pasted the below file into mpv:\n"..clip_file)
-		end
-	end
-	
-	if action == 'load-subtitle' then
-		if o.osd_messages == true then
-			mp.osd_message("Pasted Subtitle:\n"..clip_file)
-		end
-		mp.commandv('sub-add', clip_file, 'select')
-		msg.info("Pasted the below subtitle into mpv:\n"..clip_file)
-	end
-	
-	if action == 'file-seek' then
-		local video_duration = mp.get_property_number('duration')
-		seekTime = clip_time + o.resume_offset
-		
-		if seekTime > video_duration then 
-			if o.osd_messages == true then
-				mp.osd_message('Time Paste Exceeds Video Length' .. o.time_seperator .. format_time(clip_time, o.osd_time_format[3], o.osd_time_format[2], o.osd_time_format[1]))
-			end
-			msg.info("The time pasted exceeds the video length:\n"..format_time(clip_time))
-			return
-		end 
-		
-		if (seekTime < 0) then
-			seekTime = 0
-		end
-	
-		if o.osd_messages == true then
-			mp.osd_message('Resumed to Pasted Time' .. o.time_seperator .. format_time(clip_time, o.osd_time_format[3], o.osd_time_format[2], o.osd_time_format[1]))
-		end
-		mp.commandv('seek', seekTime, 'absolute', 'exact')
-		msg.info("Resumed to the pasted time" .. o.time_seperator .. format_time(clip_time))
-	end
-	
-	if action == 'add-playlist' then
-		if o.osd_messages == true then
-			mp.osd_message('Pasted Into Playlist:\n'..clip_file)
-		end
-		mp.commandv('loadfile', clip_file, 'append-play')
-		msg.info("Pasted the below into playlist:\n"..clip_file)
-	end
-	
-	if action == 'error-subtitle' then
-		if o.osd_messages == true then
-			mp.osd_message('Subtitle Paste Requires Running Video:\n'..clip_file)
-		end
-		msg.info('Subtitles can only be pasted if a video is running:\n'..clip_file)
-	end
-	
-	if action == 'error-unsupported' then
-		if o.osd_messages == true then
-			mp.osd_message('Paste of this item is unsupported possibly due to configuration:\n'..clip)
-		end
-		msg.info('Failed to paste into mpv, pasted item shown below is unsupported possibly due to configuration:\n'..clip)
-	end
-	
-	if action == 'error-missing' then
-		if o.osd_messages == true then
-			mp.osd_message('File Doesn\'t Exist:\n' .. clip_file)
-		end
-		msg.info('The file below doesn\'t seem to exist:\n' .. clip_file)
-	end
-	
-	if action == 'error-time' then
-		if o.osd_messages == true then
-			if clip_time ~= nil then
-				mp.osd_message('Time Paste Requires Running Video' .. o.time_seperator .. format_time(clip_time, o.osd_time_format[3], o.osd_time_format[2], o.osd_time_format[1]))
-			else
-				mp.osd_message('Time Paste Requires Running Video')
-			end
-		end
-		
-		if clip_time ~= nil then
-			msg.info('Time can only be pasted if a video is running:\n'.. format_time(clip_time))
-		else
-			msg.info('Time can only be pasted if a video is running')
-		end
-	end
-	
-	if action == 'error-missingtime' then
-		if o.osd_messages == true then
-			mp.osd_message('Clipboard does not contain time for seeking:\n'..clip)
-		end
-		msg.info("Clipboard does not contain the time attribute and time for seeking:\n"..clip)
-	end
-	
-	if action == 'error-samefile' then
-		if o.osd_messages == true then
-			mp.osd_message('Pasted file is already running:\n'..clip)
-		end
-		msg.info("Pasted file shown below is already running:\n"..clip)
-	end
-	
-	if action == 'error-unknown' then
-		if o.osd_messages == true then
-			mp.osd_message('Paste was ignored due to an error:\n'..clip)
-		end
-		msg.info('Paste was ignored due to an error:\n'..clip)
-	end
-
+local function extract_embedded_url(line)
+    local url = line:match("(https?://[%w%-_%.%?%.:/%+=&#%%@~%(%),!]+)")
+    if url then return url end
+    for _, pat in ipairs(NAKED_URL_PATS) do
+        local naked = line:match(pat)
+        if naked then return "https://" .. naked end
+    end
+    return line
 end
 
-function multipaste()
-	if #clip_table < 2 then return msg.warn('Single paste should be called instead of multipaste') end
-	local file_ignored_total = 0
-	local file_subtitle_total = 0
-	local triggered_multipaste = {}
-
-	if filePath == nil then
-		for i=1, #clip_table do
-			if file_exists(clip_table[i][1]) and has_value(o.paste_extensions, clip_table[i][3]) 
-			or starts_protocol(o.paste_protocols, clip_table[i][1]) then
-				filePath = clip_table[i][1]
-				mp.commandv('loadfile', clip_table[i][1])
-				clipboard_pasted = true
-				table.remove(clip_table, i)
-				triggered_multipaste[1] = true
-				break
-			end
-		end
-	end
-	
-	if filePath ~= nil then
-		for i=1, #clip_table do
-			if file_exists(clip_table[i][1]) and has_value(o.paste_extensions, clip_table[i][3])
-			or starts_protocol(o.paste_protocols, clip_table[i][1]) then
-				mp.commandv('loadfile', clip_table[i][1], 'append-play')
-				triggered_multipaste[2] = true
-			elseif file_exists(clip_table[i][1]) and has_value(o.paste_subtitles, clip_table[i][3]) then
-				mp.commandv('sub-add', clip_table[i][1])
-				file_subtitle_total = file_subtitle_total + 1
-			elseif not has_value(o.paste_extensions, clip_table[i][3]) and not has_value(o.paste_subtitles, clip_table[i][3]) then
-				msg.warn('The below was ignored since it is unsupported possibly due to configuration:\n'..clip_table[i][1])
-				file_ignored_total = file_ignored_total + 1
-			elseif not file_exists(clip_table[i][1]) then
-				msg.warn('The below doesn\'t seem to exist:\n' .. clip_table[i][1])
-				file_ignored_total = file_ignored_total + 1
-			else
-				msg.warn('The below was ignored due to an error:\n' .. clip_table[i][1])
-				file_ignored_total = file_ignored_total + 1
-			end
-		end
-	end
-	
-	local osd_msg = ''
-	if triggered_multipaste[1] == true then
-		if osd_msg ~= '' then osd_msg = osd_msg..'\n' end
-		osd_msg = osd_msg..'Pasted: '..filePath
-	end
-	if file_subtitle_total > 0 then
-		if osd_msg ~= '' then osd_msg = osd_msg..'\n' end
-		osd_msg = osd_msg..'Added '..file_subtitle_total..' Subtitle/s'
-	end
-	if triggered_multipaste[2] == true then
-		if osd_msg ~= '' then osd_msg = osd_msg..'\n' end
-		osd_msg = osd_msg..'Added Into Playlist '..#clip_table - file_ignored_total - file_subtitle_total..' item/s'
-	end	
-	if file_ignored_total > 0 then
-		if osd_msg ~= '' then osd_msg = osd_msg..'\n' end
-		osd_msg = osd_msg..'Ignored '..file_ignored_total.. ' Item/s'
-	end
-	
-	if osd_msg == '' then
-		osd_msg = 'Pasted Items Ignored or Unable To Append Into Video:\n'..clip
-	end
-	
-	if o.osd_messages == true then
-		mp.osd_message(osd_msg)
-	end
-	msg.info(osd_msg)
+local function parse_clipboard(text)
+    if not text then return end
+    local items = {}
+    for line in text:gmatch("[^\n\r]+") do
+        local c = extract_embedded_url(make_raw(line))
+        if starts_protocol(PROTOCOLS, c) then
+            for tok in c:gmatch("[^%s]+") do
+                if starts_protocol(PROTOCOLS, tok) then
+                    local f, t = split_item(tok, get_time_attribute(c))
+                    items[#items + 1] = { f, t, get_extension(f) }
+                end
+            end
+        else
+            local f, t = split_item(c, get_time_attribute(c))
+            items[#items + 1] = { f, t, get_extension(f) }
+        end
+    end
+    if #items == 1 then return text, items[1][1], items[1][2], items end
+    local raw = make_raw(text)
+    local f, t = split_item(raw, get_time_attribute(raw))
+    return raw, f, t, items
 end
 
-
-function paste()
-	if o.osd_messages == true then
-		mp.osd_message("Pasting...")
-	end
-	msg.info("Pasting...")
-
-	clip = get_clipboard(clip)
-	if not clip then msg.error('Error: clip is null' .. clip) return end
-	clip, clip_file, clip_time, clip_table = parse_clipboard(clip)
-	
-	if #clip_table > 1 then
-		multipaste()
-	else
-		local currentVideoExtension = string.lower(get_extension(clip_file))
-		if filePath == nil then
-			if file_exists(clip_file) and has_value(o.paste_extensions, currentVideoExtension) 
-			or starts_protocol(o.paste_protocols, clip_file) then
-				trigger_paste_action('load-file')
-			elseif file_exists(clip_file) and has_value(o.paste_subtitles, currentVideoExtension) then
-				trigger_paste_action('error-subtitle')
-			elseif not has_value(o.paste_extensions, currentVideoExtension) and not has_value(o.paste_subtitles, currentVideoExtension) then
-				trigger_paste_action('error-unsupported')
-			elseif not file_exists(clip_file) then
-				trigger_paste_action('error-missing')
-			else
-				trigger_paste_action('error-unknown')				
-			end
-		else
-			if file_exists(clip_file) and has_value(o.paste_subtitles, currentVideoExtension) then
-				trigger_paste_action('load-subtitle')
-			elseif o.running_paste_behavior == 'playlist' then
-				if filePath ~= clip_file and file_exists(clip_file) and has_value(o.paste_extensions, currentVideoExtension)
-				or filePath ~= clip_file and starts_protocol(o.paste_protocols, clip_file)
-				or filePath == clip_file and file_exists(clip_file) and has_value(o.paste_extensions, currentVideoExtension) and clip_time == nil
-				or filePath == clip_file and starts_protocol(o.paste_protocols, clip_file) and clip_time == nil then
-					trigger_paste_action('add-playlist')
-				elseif clip_time ~= nil then
-					trigger_paste_action('file-seek')
-				elseif not has_value(o.paste_extensions, currentVideoExtension) and not has_value(o.paste_subtitles, currentVideoExtension) then
-					trigger_paste_action('error-unsupported')
-				elseif not file_exists(clip_file) then
-					trigger_paste_action('error-missing')
-				else
-					trigger_paste_action('error-unknown')
-				end
-			elseif o.running_paste_behavior == 'timestamp' then
-				if clip_time ~= nil then
-					trigger_paste_action('file-seek')
-				elseif file_exists(clip_file) and has_value(o.paste_extensions, currentVideoExtension) 
-				or starts_protocol(o.paste_protocols, clip_file) then
-					trigger_paste_action('add-playlist')
-				elseif not has_value(o.paste_extensions, currentVideoExtension) and not has_value(o.paste_subtitles, currentVideoExtension) then
-					trigger_paste_action('error-unsupported')
-				elseif not file_exists(clip_file) then
-					trigger_paste_action('error-missing')
-				else
-					trigger_paste_action('error-unknown')
-				end
-			elseif o.running_paste_behavior == 'force' then
-				if filePath ~= clip_file and file_exists(clip_file) and has_value(o.paste_extensions, currentVideoExtension) 
-				or filePath ~= clip_file and starts_protocol(o.paste_protocols, clip_file) then
-					trigger_paste_action('load-file')
-				elseif clip_time ~= nil then
-					trigger_paste_action('file-seek')
-				elseif file_exists(clip_file) and filePath == clip_file 
-				or filePath == clip_file and starts_protocol(o.paste_protocols, clip_file) then
-					trigger_paste_action('add-playlist')
-				elseif not has_value(o.paste_extensions, currentVideoExtension) and not has_value(o.paste_subtitles, currentVideoExtension) then
-					trigger_paste_action('error-unsupported')
-				elseif not file_exists(clip_file) then
-					trigger_paste_action('error-missing')
-				else
-					trigger_paste_action('error-unknown')
-				end
-			end
-		end
-	end
+local function is_media(path, ext)
+    return (file_exists(path) and has_value(o.paste_extensions, ext)) or starts_protocol(o.paste_protocols, path)
 end
 
+local function is_sub(path, ext)
+    return file_exists(path) and has_value(o.paste_subtitles, ext)
+end
 
-function paste_specific(action)
-	if not action then return end
-	
-	if o.osd_messages == true then
-		mp.osd_message("Pasting...")
-	end
-	msg.info("Pasting...")
-	
-	clip = get_clipboard(clip)
-	if not clip then msg.error('Error: clip is null' .. clip) return end
-	clip, clip_file, clip_time, clip_table = parse_clipboard(clip)
-	
-	if #clip_table > 1 then
-		multipaste()
-	else
-		local currentVideoExtension = string.lower(get_extension(clip_file))
-		if action == 'playlist' then
-			if file_exists(clip_file) and has_value(o.paste_extensions, currentVideoExtension)
-			or starts_protocol(o.paste_protocols, clip_file) then
-				trigger_paste_action('add-playlist')
-			elseif not has_value(o.paste_extensions, currentVideoExtension) and not has_value(o.paste_subtitles, currentVideoExtension) then
-				trigger_paste_action('error-unsupported')
-			elseif not file_exists(clip_file) then
-				trigger_paste_action('error-missing')
-			else
-				trigger_paste_action('error-unknown')
-			end
-		end
-		
-		if action == 'timestamp' then
-			if filePath == nil then
-				trigger_paste_action('error-time')
-			elseif clip_time ~= nil then
-				trigger_paste_action('file-seek')
-			elseif clip_time == nil then
-				trigger_paste_action('error-missingtime')
-			elseif not has_value(o.paste_extensions, currentVideoExtension) and not has_value(o.paste_subtitles, currentVideoExtension) then
-				trigger_paste_action('error-unsupported')
-			elseif not file_exists(clip_file) then
-				trigger_paste_action('error-missing')
-			else
-				trigger_paste_action('error-unknown')
-			end
-		end
-		
-		if action == 'force' then
-			if filePath ~= clip_file and file_exists(clip_file) and has_value(o.paste_extensions, currentVideoExtension) 
-			or filePath ~= clip_file and starts_protocol(o.paste_protocols, clip_file) then
-				trigger_paste_action('load-file')
-			elseif file_exists(clip_file) and filePath == clip_file 
-			or filePath == clip_file and starts_protocol(o.paste_protocols, clip_file) then
-				trigger_paste_action('error-samefile')
-			elseif not has_value(o.paste_extensions, currentVideoExtension) and not has_value(o.paste_subtitles, currentVideoExtension) then
-				trigger_paste_action('error-unsupported')
-			elseif not file_exists(clip_file) then
-				trigger_paste_action('error-missing')
-			else
-				trigger_paste_action('error-unknown')
-			end
-		end
-	end
+local function seek_to_time(t, announce)
+    local dur = mp.get_property_number('duration')
+    local target = t + o.resume_offset
+    if dur and target > dur then
+        notify('Time Paste Exceeds Video Length' .. o.time_seperator .. fmt_osd(t), "The time pasted exceeds the video length:\n" .. format_time(t))
+        return
+    end
+    if target < 0 then target = 0 end
+    if announce then notify('Resumed to Pasted Time' .. o.time_seperator .. fmt_osd(t), "Resumed to the pasted time" .. o.time_seperator .. format_time(t)) end
+    mp.commandv('seek', target, 'absolute', 'exact')
+end
+
+local function copy_specific(action)
+    if not action then return end
+    if not filePath then return notify('Failed to Copy\nNo Video Found', 'Failed to copy, no video found') end
+    local payload, osd_text
+    if action == 'title' then
+        payload, osd_text = fileTitle, "Copied:\n" .. fileTitle
+    elseif action == 'path' then
+        payload, osd_text = filePath, "Copied:\n" .. filePath
+    else
+        local pre, post = get_specific_attribute(filePath)
+        local t = mp.get_property_number('time-pos') or 0
+        if action == 'timestamp' then
+            payload = pre .. fmt_copy(t) .. post
+            osd_text = "Copied" .. o.time_seperator .. fmt_osd(t)
+        elseif action == 'path&timestamp' then
+            payload = filePath .. pre .. fmt_copy(t) .. post
+            osd_text = "Copied:\n" .. fileTitle .. o.time_seperator .. fmt_osd(t)
+        end
+    end
+    if payload then
+        set_clipboard(payload)
+        notify(osd_text, "Copied the below into clipboard:\n" .. payload)
+    end
+end
+
+local function copy()
+    if not filePath then return notify('Failed to Copy\nNo Video Found', 'Failed to copy, no video found') end
+    local is_proto = starts_protocol(PROTOCOLS, filePath)
+    if o.copy_time_method == 'none' or o.copy_time_method == ''
+        or (o.copy_time_method == 'protocols' and not is_proto)
+        or (o.copy_time_method == 'local' and is_proto) then
+        return copy_specific('path')
+    elseif o.copy_time_method == 'specifics' then
+        if is_proto then
+            for _, spec in ipairs(o.specific_time_attributes) do
+                if contains_ci(spec[1], filePath) then return copy_specific('path&timestamp') end
+            end
+        end
+        return copy_specific('path')
+    end
+    copy_specific('path&timestamp')
+end
+
+local function report_invalid(path, ext)
+    if not has_value(o.paste_extensions, ext) and not has_value(o.paste_subtitles, ext) then
+        notify('Paste of this item is unsupported possibly due to configuration:\n' .. clip)
+    elseif not file_exists(path) then
+        notify("File Doesn't Exist:\n" .. path)
+    else
+        notify('Paste was ignored due to an error:\n' .. clip)
+    end
+end
+
+local function load_clip_file()
+    filePath = clip_file
+    local suffix = clip_time and (o.time_seperator .. fmt_osd(clip_time)) or ''
+    notify("Pasted:\n" .. clip_file .. suffix, "Pasted the below file into mpv:\n" .. clip_file .. (clip_time and format_time(clip_time) or ''))
+    mp.commandv('loadfile', clip_file)
+    clipboard_pasted = true
+end
+
+local function multipaste()
+    local ignored, subs, loaded_first, added_pl = 0, 0, false, false
+    if not filePath then
+        for i, item in ipairs(clip_table) do
+            if is_media(item[1], item[3]:lower()) then
+                filePath = item[1]
+                mp.commandv('loadfile', item[1])
+                clipboard_pasted, loaded_first = true, true
+                table.remove(clip_table, i)
+                break
+            end
+        end
+    end
+    if filePath then
+        for _, item in ipairs(clip_table) do
+            local p, ext = item[1], item[3]:lower()
+            if is_media(p, ext) then
+                mp.commandv('loadfile', p, 'append-play')
+                added_pl = true
+            elseif is_sub(p, ext) then
+                mp.commandv('sub-add', p)
+                subs = subs + 1
+            else
+                msg.warn('Ignored item:\n' .. p)
+                ignored = ignored + 1
+            end
+        end
+    end
+    local lines = {}
+    if loaded_first then lines[#lines + 1] = 'Pasted: ' .. filePath end
+    if subs > 0 then lines[#lines + 1] = 'Added ' .. subs .. ' Subtitle/s' end
+    if added_pl then lines[#lines + 1] = 'Added Into Playlist ' .. (#clip_table - ignored - subs) .. ' item/s' end
+    if ignored > 0 then lines[#lines + 1] = 'Ignored ' .. ignored .. ' Item/s' end
+    notify(#lines > 0 and table.concat(lines, '\n') or ('Pasted Items Ignored or Unable To Append Into Video:\n' .. clip))
+end
+
+local function do_paste(mode, specific)
+    notify("Pasting...")
+    clip = get_clipboard()
+    if not clip then msg.error('Error: clip is null'); return end
+    clip, clip_file, clip_time, clip_table = parse_clipboard(clip)
+    if #clip_table > 1 then return multipaste() end
+
+    local ext = get_extension(clip_file):lower()
+    local media, sub = is_media(clip_file, ext), is_sub(clip_file, ext)
+
+    if not specific then
+        if not filePath then
+            if media then return load_clip_file()
+            elseif sub then return notify('Subtitle Paste Requires Running Video:\n' .. clip_file)
+            else return report_invalid(clip_file, ext) end
+        end
+        if sub then
+            mp.commandv('sub-add', clip_file, 'select')
+            return notify("Pasted Subtitle:\n" .. clip_file)
+        end
+    end
+
+    if mode == 'playlist' then
+        if media and (specific or filePath ~= clip_file or clip_time == nil) then
+            mp.commandv('loadfile', clip_file, 'append-play')
+            return notify('Pasted Into Playlist:\n' .. clip_file)
+        elseif not specific and clip_time ~= nil then
+            return seek_to_time(clip_time, true)
+        end
+    elseif mode == 'timestamp' then
+        if specific and not filePath then
+            return notify('Time Paste Requires Running Video' .. (clip_time and (o.time_seperator .. fmt_osd(clip_time)) or ''))
+        elseif clip_time ~= nil then
+            return seek_to_time(clip_time, true)
+        elseif specific then
+            return notify('Clipboard does not contain time for seeking:\n' .. clip)
+        elseif media then
+            mp.commandv('loadfile', clip_file, 'append-play')
+            return notify('Pasted Into Playlist:\n' .. clip_file)
+        end
+    elseif mode == 'force' then
+        if media and filePath ~= clip_file then return load_clip_file()
+        elseif not specific and clip_time ~= nil then return seek_to_time(clip_time, true)
+        elseif media and filePath == clip_file then
+            if specific then return notify('Pasted file is already running:\n' .. clip) end
+            mp.commandv('loadfile', clip_file, 'append-play')
+            return notify('Pasted Into Playlist:\n' .. clip_file)
+        end
+    end
+    report_invalid(clip_file, ext)
 end
 
 mp.register_event('file-loaded', function()
-	filePath, fileTitle = get_path()
-	if clipboard_pasted == true then
-		clip = get_clipboard(clip)
-		if not clip then msg.error('Error: clip is null' .. clip) return end
-		clip, clip_file, clip_time, clip_table = parse_clipboard(clip)
-		
-		if #clip_table > 1 then
-			for i=1, #clip_table do
-				if file_exists(clip_table[i][1]) and has_value(o.paste_extensions, clip_table[i][3]) 
-				or starts_protocol(o.paste_protocols, clip_table[i][1]) then
-					clip_file = clip_table[i][1]
-					clip_time = clip_table[i][2]
-					break
-				end
-			end
-		end
-		
-		if filePath == clip_file and clip_time ~= nil then
-			local video_duration = mp.get_property_number('duration')
-			seekTime = clip_time + o.resume_offset
-
-			if seekTime > video_duration then 
-				if o.osd_messages == true then
-					mp.osd_message('Time Paste Exceeds Video Length' .. o.time_seperator .. format_time(clip_time, o.osd_time_format[3], o.osd_time_format[2], o.osd_time_format[1]))
-				end
-				msg.info("The time pasted exceeds the video length:\n"..format_time(clip_time))
-				return
-			end 
-
-			if seekTime < 0 then
-				seekTime = 0
-			end
-
-			mp.commandv('seek', seekTime, 'absolute', 'exact')
-			clipboard_pasted = false
-		end
-	end
+    filePath, fileTitle = get_path()
+    if not clipboard_pasted then return end
+    clipboard_pasted = false
+    clip = get_clipboard()
+    if not clip then return end
+    clip, clip_file, clip_time, clip_table = parse_clipboard(clip)
+    if #clip_table > 1 then
+        for _, item in ipairs(clip_table) do
+            if is_media(item[1], item[3]:lower()) then clip_file, clip_time = item[1], item[2]; break end
+        end
+    end
+    if filePath == clip_file and clip_time ~= nil then seek_to_time(clip_time, false) end
 end)
 
+local function bind_keys(keys, name, func)
+    if not keys or #keys == 0 then mp.add_key_binding(nil, name, func); return end
+    for i, k in ipairs(keys) do mp.add_forced_key_binding(k, i == 1 and name or (name .. i), func) end
+end
+
 bind_keys(o.copy_keybind, 'copy', copy)
-bind_keys(o.copy_specific_keybind, 'copy-specific', function()copy_specific(o.copy_specific_behavior)end)
-bind_keys(o.paste_keybind, 'paste', paste)
-bind_keys(o.paste_specific_keybind, 'paste-specific', function()paste_specific(o.paste_specific_behavior)end)
+bind_keys(o.copy_specific_keybind, 'copy-specific', function() copy_specific(o.copy_specific_behavior) end)
+bind_keys(o.paste_keybind, 'paste', function() do_paste(o.running_paste_behavior, false) end)
+bind_keys(o.paste_specific_keybind, 'paste-specific', function() do_paste(o.paste_specific_behavior, true) end)
