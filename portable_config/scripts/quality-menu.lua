@@ -304,20 +304,40 @@ local function text_menu_open(fmts, active_id, kind)
     local BLUR_OWNER = 'quality-menu'
     local width, height = 1280, 720
     local num_options = #fmts > 0 and (#fmts + 2) or 1
-    local row_zones, card_rect = {}, nil
+    local max_vis = math.min(num_options, 11)
+    local max_scroll = math.max(num_options - max_vis, 0)
+    local scroll_offset = math.min(math.max(selected - math.ceil(max_vis / 2), 0), max_scroll)
+    local row_zones, card_rect, sb_rect = {}, nil, nil
+    local dragging_sb, sb_hovered, drag_grab_offset, drag_ratio = false, false, 0, nil
+    local prev_win_drag, prev_builtin_drag = 'yes', 'yes'
+
+    local function clamp(v, lo, hi) return math.max(lo, math.min(hi, v)) end
+
+    local function reset_timer()
+        osd_timer:kill()
+        if opts.menu_timeout > 0 and not dragging_sb then
+            osd_timer.timeout = opts.menu_timeout
+            osd_timer:resume()
+        end
+    end
+
+    local function in_rect(r, x, y)
+        return r and x >= r.x1 and x <= r.x2 and y >= r.y1 and y <= r.y2
+    end
 
     local function draw_menu()
         local ok, err = pcall(function()
         local lines = {}
         row_zones = {}
+        sb_rect = nil
 
-        local max_vis = math.min(num_options, 11)
         local header_h, footer_h, row_h, pad = 54, 16, 36, 18
         local card_w = math.min(620, width - 40)
         local card_h = header_h + max_vis * row_h + footer_h
         local x0 = math.floor((width - card_w) / 2)
         local y0 = math.floor((height - card_h) / 2)
         card_rect = { x1 = x0, y1 = y0, x2 = x0 + card_w, y2 = y0 + card_h }
+        scroll_offset = clamp(scroll_offset, 0, max_scroll)
 
         if ui then
             ui.set_glass_blur(BLUR_OWNER, { { x = x0, y = y0, w = card_w, h = card_h, r = G.r_panel, rx = width, ry = height } })
@@ -329,16 +349,19 @@ local function text_menu_open(fmts, active_id, kind)
             })
             ui.draw_glass_divider(lines, x0 + pad, y0 + header_h - 4, card_w - pad * 2)
 
-            local scrolled = math.min(math.max(selected - math.ceil(max_vis / 2), 0), math.max(num_options - max_vis, 0))
+            local has_sb = max_scroll > 0
+            local row_right = has_sb and (x0 + card_w - 24) or (x0 + card_w - 10)
+            local row_w = row_right - (x0 + 10)
             local list_top = y0 + header_h + 2
+
             for r = 1, max_vis do
-                local idx = scrolled + r
+                local idx = scroll_offset + r
                 if idx > num_options then break end
                 local ry = list_top + (r - 1) * row_h
                 local is_sel = (idx == selected)
                 local is_act = (idx == active)
                 if is_sel then
-                    ui.draw_rect(lines, x0 + 10, ry + 2, card_w - 20, row_h - 4, 'FFFFFF', G.hover_pill, 10)
+                    ui.draw_rect(lines, x0 + 10, ry + 2, row_w, row_h - 4, 'FFFFFF', G.hover_pill, 10)
                 end
                 local label
                 if #fmts > 0 then
@@ -360,8 +383,31 @@ local function text_menu_open(fmts, active_id, kind)
                     fs = is_switch and 14 or 15, bold = is_sel or is_act,
                     color = is_act and G.accent or (is_sel and G.text or (is_switch and G.text_muted or 'E6E9EE')),
                 })
-                row_zones[#row_zones + 1] = { idx = idx, x1 = x0 + 10, y1 = ry, x2 = x0 + card_w - 10, y2 = ry + row_h }
+                row_zones[#row_zones + 1] = { idx = idx, x1 = x0 + 10, y1 = ry, x2 = row_right, y2 = ry + row_h }
             end
+
+            if has_sb then
+                local sb_w = 8
+                local sb_x = x0 + card_w - 16
+                local track_y = list_top + 4
+                local track_h = max_vis * row_h - 8
+                local thumb_h = clamp(math.floor(track_h * (max_vis / num_options) + 0.5), 36, track_h)
+                local thumb_travel = math.max(track_h - thumb_h, 0)
+                local ratio = (dragging_sb and drag_ratio ~= nil) and drag_ratio or (scroll_offset / max_scroll)
+                local thumb_y = track_y + math.floor(thumb_travel * clamp(ratio, 0, 1) + 0.5)
+
+                ui.draw_rect(lines, sb_x, track_y, sb_w, track_h, 'FFFFFF', 'E8', 4)
+                local thumb_col = dragging_sb and G.accent or 'FFFFFF'
+                local thumb_alpha = dragging_sb and '20' or (sb_hovered and '60' or 'A0')
+                ui.draw_rect(lines, sb_x, thumb_y, sb_w, thumb_h, thumb_col, thumb_alpha, 4)
+
+                sb_rect = {
+                    x1 = sb_x - 8, y1 = track_y - 4, x2 = x0 + card_w - 2, y2 = track_y + track_h + 4,
+                    track_y = track_y, track_h = track_h,
+                    thumb_y = thumb_y, thumb_h = thumb_h, thumb_travel = thumb_travel,
+                }
+            end
+
             osd.z = 2500
             osd.data = table.concat(lines, '\n')
         else
@@ -384,12 +430,53 @@ local function text_menu_open(fmts, active_id, kind)
 
     if open_kind and not is_fetching_msg and destructor then destructor() end
 
+    pcall(function()
+        prev_win_drag = mp.get_property('window-dragging') or 'yes'
+        prev_builtin_drag = mp.get_property('input-builtin-dragging') or 'yes'
+        mp.set_property('window-dragging', 'no')
+        mp.set_property('input-builtin-dragging', 'no')
+    end)
+
     mp.observe_property('osd-dimensions', 'native', update_dimensions)
     update_dimensions()
 
     local function move(delta)
         selected = ((selected - 1 + delta) % num_options) + 1
-        osd_timer:kill(); osd_timer:resume()
+        if selected <= scroll_offset then
+            scroll_offset = selected - 1
+        elseif selected > scroll_offset + max_vis then
+            scroll_offset = selected - max_vis
+        end
+        reset_timer()
+        draw_menu()
+    end
+
+    local function scroll_wheel(delta)
+        if max_scroll <= 0 then return move(delta) end
+        local step = max_scroll >= 4 and 2 or 1
+        local new_scroll = clamp(scroll_offset + delta * step, 0, max_scroll)
+        if new_scroll ~= scroll_offset then
+            scroll_offset = new_scroll
+            local mx, my = mp.get_mouse_pos()
+            if mx and my then
+                for i, z in ipairs(row_zones) do
+                    if mx >= z.x1 and mx <= z.x2 and my >= z.y1 and my <= z.y2 then
+                        selected = clamp(scroll_offset + i, 1, num_options)
+                        break
+                    end
+                end
+            end
+            draw_menu()
+        end
+        reset_timer()
+    end
+
+    local function apply_sb_drag(my)
+        if not sb_rect or max_scroll <= 0 then return end
+        local travel = sb_rect.thumb_travel
+        local ratio = travel > 0 and clamp((my - drag_grab_offset - sb_rect.track_y) / travel, 0, 1) or 0
+        drag_ratio = ratio
+        scroll_offset = clamp(math.floor(ratio * max_scroll + 0.5), 0, max_scroll)
         draw_menu()
     end
 
@@ -411,44 +498,96 @@ local function text_menu_open(fmts, active_id, kind)
     local function on_mouse_move()
         local mx, my = mp.get_mouse_pos()
         if not mx or not my then return end
-        osd_timer:kill(); osd_timer:resume()
-        local hit = nil
-        for _, z in ipairs(row_zones) do
-            if mx >= z.x1 and mx <= z.x2 and my >= z.y1 and my <= z.y2 then hit = z.idx; break end
+        if dragging_sb then
+            if ui then ui.set_cursor(true) end
+            apply_sb_drag(my)
+            return
         end
-        if ui then ui.set_cursor(hit ~= nil) end
-        if hit and hit ~= selected then selected = hit; draw_menu() end
-    end
-
-    local function on_select(is_click)
-        if is_click then
-            local mx, my = mp.get_mouse_pos()
-            if card_rect and (mx < card_rect.x1 or mx > card_rect.x2 or my < card_rect.y1 or my > card_rect.y2) then
-                menu_close(); return
+        reset_timer()
+        local new_sb_h = in_rect(sb_rect, mx, my)
+        local hit = nil
+        if not new_sb_h then
+            for _, z in ipairs(row_zones) do
+                if mx >= z.x1 and mx <= z.x2 and my >= z.y1 and my <= z.y2 then hit = z.idx; break end
             end
         end
-        confirm_selection()
+        if ui then ui.set_cursor(new_sb_h or hit ~= nil) end
+        local changed = (new_sb_h ~= sb_hovered) or (hit ~= nil and hit ~= selected)
+        sb_hovered = new_sb_h
+        if hit then selected = hit end
+        if changed then draw_menu() end
+    end
+
+    local function on_mouse_btn(e)
+        if e.event == 'up' then
+            if dragging_sb then
+                dragging_sb, drag_ratio = false, nil
+                local mx, my = mp.get_mouse_pos()
+                sb_hovered = (mx and my) and in_rect(sb_rect, mx, my) or false
+                reset_timer()
+                draw_menu()
+            end
+            return
+        end
+        if e.event ~= 'down' then return end
+        local mx, my = mp.get_mouse_pos()
+        if not mx or not my then return end
+        if card_rect and not in_rect(card_rect, mx, my) then
+            menu_close(); return
+        end
+        if in_rect(sb_rect, mx, my) then
+            dragging_sb = true
+            sb_hovered = true
+            osd_timer:kill()
+            if my >= sb_rect.thumb_y and my <= sb_rect.thumb_y + sb_rect.thumb_h then
+                drag_grab_offset = my - sb_rect.thumb_y
+                drag_ratio = max_scroll > 0 and (scroll_offset / max_scroll) or 0
+                draw_menu()
+            else
+                drag_grab_offset = sb_rect.thumb_h / 2
+                apply_sb_drag(my)
+            end
+            return
+        end
+        for _, z in ipairs(row_zones) do
+            if mx >= z.x1 and mx <= z.x2 and my >= z.y1 and my <= z.y2 then
+                selected = z.idx
+                confirm_selection()
+                return
+            end
+        end
     end
 
     local binds = {
-        { opts.up_binding, 'move_up', function() move(-1) end, { repeatable = true } },
-        { opts.down_binding, 'move_down', function() move(1) end, { repeatable = true } },
+        { opts.up_binding, 'move_up', function(k) if k == 'WHEEL_UP' then scroll_wheel(-1) else move(-1) end end, { repeatable = true } },
+        { opts.down_binding, 'move_down', function(k) if k == 'WHEEL_DOWN' then scroll_wheel(1) else move(1) end end, { repeatable = true } },
         { opts.close_menu_binding, 'close', menu_close },
         { 'MOUSE_MOVE', 'qm_mouse_move', on_mouse_move },
-        { 'ENTER', 'select_enter', function() on_select(false) end },
-        { 'MBTN_LEFT', 'select_click', function() on_select(true) end },
+        { 'ENTER', 'select_enter', confirm_selection },
+        { 'MBTN_LEFT', 'select_click', on_mouse_btn, { complex = true } },
     }
 
     destructor = function()
+        dragging_sb, drag_ratio = false, nil
         for _, b in ipairs(binds) do for_each_key(b[1], b[2], function(_, n) mp.remove_key_binding(n) end) end
         mp.unobserve_property(update_dimensions)
+        pcall(function()
+            mp.set_property('window-dragging', prev_win_drag or 'yes')
+            mp.set_property('input-builtin-dragging', prev_builtin_drag or 'yes')
+        end)
         if ui then ui.set_cursor(false); ui.clear_glass_blur(BLUR_OWNER) end
     end
 
-    osd_timer:kill()
-    if opts.menu_timeout > 0 then osd_timer.timeout = opts.menu_timeout; osd_timer:resume() end
+    reset_timer()
     for _, b in ipairs(binds) do
-        for_each_key(b[1], b[2], function(k, n) mp.add_forced_key_binding(k, n, b[3], b[4]) end)
+        for_each_key(b[1], b[2], function(k, n)
+            local cb = b[3]
+            if b[2] == 'move_up' or b[2] == 'move_down' then
+                local fn = cb
+                cb = function() fn(k) end
+            end
+            mp.add_forced_key_binding(k, n, cb, b[4])
+        end)
     end
     osd.hidden = false
     draw_menu()

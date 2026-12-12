@@ -218,12 +218,22 @@ local function build_track_title(track, prefix, filename)
     return title
 end
 
+local function is_danmaku_track(tr)
+    if not tr or tr.type ~= 'sub' then return false end
+    local dm_id = get('user-data/danmaku/track-id', '')
+    if dm_id ~= '' and tostring(tr.id) == tostring(dm_id) then return true end
+    local ext = (tr['external-filename'] or ''):lower()
+    if ext:match('_danmaku_active%.ass$') then return true end
+    if (tr.lang or ''):lower() == 'danmaku' then return true end
+    return false
+end
+
 local function build_track_items(list, ttype, prop, prefix)
     local out = {}
     local fname = get('filename/no-ext', ''):gsub('[%(%)%.%%%+%-%*%?%[%]%^%$]', '%%%0')
     local pos = tonumber(get(prop)) or -1
     for _, tr in ipairs(list) do
-        if tr.type == ttype then
+        if tr.type == ttype and not (ttype == 'sub' and is_danmaku_track(tr)) then
             local st = {}
             if tr.selected then
                 st[#st + 1] = 'checked'
