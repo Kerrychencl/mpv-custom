@@ -19,6 +19,7 @@ local user_opts = {
     sub_margins = true, osd_margins = false, dynamic_margins = true,
     subtitles_button = true, danmaku_button = true,
     danmaku_mbtn_left_command = "script-binding danmaku_menu/toggle_menu",
+    danmaku_mbtn_mid_command = "script-binding danmaku_list/toggle_list",
     danmaku_mbtn_right_command = "script-binding danmaku_menu/toggle_danmaku",
     audio_tracks_button = true, jump_buttons = true, jump_amount = 10, jump_more_amount = 60,
     jump_icon_number = true, jump_mode = "relative", jump_softrepeat = true,
@@ -365,7 +366,7 @@ local state = {
     tc_left_rem = not user_opts.timecurrent, tc_ms = user_opts.timems,
     initREQ = false, marginsREQ = false, mouse_in_window = false, fullscreen = false,
     tick_last_time = 0, idle_active = false, audio_track_count = 0, sub_track_count = 0,
-    danmaku_present = false, danmaku_enabled = true, playlist_count = 0, playlist_pos_1 = 0,
+    danmaku_present = false, danmaku_enabled = true, danmaku_status = nil, playlist_count = 0, playlist_pos_1 = 0,
     pause = false, volume = 0, mute = false, osd_dimensions = {w = 0, h = 0, aspect = 0},
     osd_scale_by_window = false, file_loaded = false, enabled = true, input_enabled = true,
     showhide_enabled = false, windowcontrols_buttons = false, windowcontrols_title = false,
@@ -1269,6 +1270,9 @@ end
 
 local function update_danmaku_state()
     local present = mp.get_property_bool("user-data/danmaku/present", false)
+    local dm_st = mp.get_property_native("user-data/danmaku/status")
+    state.danmaku_status = type(dm_st) == "table" and dm_st or nil
+    local st_code = state.danmaku_status and state.danmaku_status.state or ""
     if not present then
         local sid = mp.get_property("secondary-sid", "no")
         if sid and sid ~= "no" then
@@ -1284,10 +1288,24 @@ local function update_danmaku_state()
             end
         end
     end
-    if state.danmaku_present ~= present then
-        state.danmaku_present = present
+    local show_btn = present or (st_code == "loading" or st_code == "converting" or st_code == "empty" or st_code == "error")
+    local changed = (state.danmaku_present ~= show_btn)
+    state.danmaku_present = show_btn
+    if changed then
         request_init()
+    else
+        request_tick()
     end
+end
+
+local function is_danmaku_track(track)
+    if not track or track.type ~= "sub" then return false end
+    local dm_id = mp.get_property("user-data/danmaku/track-id", "")
+    if dm_id ~= "" and tostring(track.id) == tostring(dm_id) then return true end
+    local ext = (track["external-filename"] or ""):lower()
+    if ext:match("_danmaku_active%.ass$") then return true end
+    if (track.lang or ""):lower() == "danmaku" then return true end
+    return false
 end
 
 local function update_tracklist(_, track_list)
@@ -1297,7 +1315,7 @@ local function update_tracklist(_, track_list)
     for _, track in pairs(track_list) do
         if track.type == "audio" then
             state.audio_track_count = state.audio_track_count + 1
-        elseif track.type == "sub" then
+        elseif track.type == "sub" and not is_danmaku_track(track) then
             state.sub_track_count = state.sub_track_count + 1
         end
     end
@@ -1858,7 +1876,7 @@ local lang_names = {
     en = "英文", eng = "英文", ja = "日文", jpn = "日文", es = "西班牙文", spa = "西班牙文",
     fr = "法文", fre = "法文", fra = "法文", de = "德文", ger = "德文", deu = "德文",
     it = "義大利文", ita = "義大利文", pt = "葡萄牙文", por = "葡萄牙文", ru = "俄文", rus = "俄文",
-    zh = "中文", chi = "中文", zho = "中文", cmn = "國語/普通話", yue = "粵語",
+    zh = "中文", chi = "中文", zho = "中文", cmn = "國語/普通話", yue = "粵語", ["ai-zh"] = "中文 (AI)",
     ko = "韓文", kor = "韓文", ar = "阿拉伯文", ara = "阿拉伯文",
     hi = "印地文", hin = "印地文", nl = "荷蘭文", dut = "荷蘭文", nld = "荷蘭文", sv = "瑞典文", swe = "瑞典文",
     no = "挪威文", nor = "挪威文", da = "丹麥文", dan = "丹麥文", fi = "芬蘭文", fin = "芬蘭文",
@@ -2210,7 +2228,7 @@ local function menu_items(kind, arg)
                                  action = function() mp.commandv("set", "sid", "no") end}
         end
         for _, t in ipairs(mp.get_property_native("track-list") or {}) do
-            if t.type == kind then
+            if t.type == kind and not (kind == "sub" and is_danmaku_track(t)) then
                 local lang = lang_name(t.lang)
                 local label = t.title or lang or (locale.track .. " " .. t.id)
                 local meta = {}
@@ -3609,9 +3627,24 @@ local function osc_init()
     end
     add_btn("audio_track", icons.audio, function() return track_tooltip(locale.audio, "audio", "aid", state.audio_track_count) end,
         {enabled = state.audio_track_count > 0, off = state.audio_track_count == 0 or not mp.get_property_native("aid"), nothingavailable = locale.no_audio, bind = true})
-    ne = add_btn("danmaku", icons.danmaku, function() return "彈幕 (" .. (state.danmaku_enabled and "開啟" or "關閉") .. ")" end,
-        {enabled = state.danmaku_present, off = not state.danmaku_enabled})
+    ne = add_btn("danmaku", icons.danmaku, function()
+        local dm = state.danmaku_status
+        local st = dm and dm.state or ""
+        if st == "loading" then return "彈幕：正在下載..."
+        elseif st == "converting" then return "彈幕：正在解析..."
+        elseif st == "error" then return "彈幕：載入失敗（左鍵查看）"
+        elseif st == "empty" then return "彈幕：此影片暫無彈幕"
+        elseif st == "loaded" and (tonumber(dm.total_count) or 0) > 0 then
+            return string.format("彈幕 (%s) · 共 %d 條（中鍵開列表）",
+                state.danmaku_enabled and "開啟" or "關閉", math.floor(tonumber(dm.total_count) or 0))
+        end
+        return "彈幕 (" .. (state.danmaku_enabled and "開啟" or "關閉") .. ")"
+    end, {
+        enabled = state.danmaku_present,
+        off = (not state.danmaku_enabled) or (state.danmaku_status and (state.danmaku_status.state == "empty" or state.danmaku_status.state == "error")),
+    })
     ne.eventresponder["mbtn_left_up"] = function() mp.commandv("script-binding", "danmaku_menu/toggle_menu") end
+    ne.eventresponder["mbtn_mid_up"] = function() mp.commandv("script-binding", "danmaku_list/toggle_list") end
     ne.eventresponder["mbtn_right_up"] = function() mp.commandv("script-binding", "danmaku_menu/toggle_danmaku") end
     bind_buttons("danmaku")
     add_btn("sub_track", icons.subtitle, function() return track_tooltip(locale.subtitle, "sub", "sid", state.sub_track_count) end,
@@ -3726,12 +3759,53 @@ local function osc_init()
             return m
         end,
         posF = function() return state.eof_reached and 100 or frame_number("percent-pos") end,
-        tooltipF = function(pos) return (state.duration and pos) and format_time(state.duration * pos / 100) or "" end,
+        tooltipF = function(pos)
+            if not (state.duration and pos) then return "" end
+            local sec = state.duration * pos / 100
+            local ts = format_time(sec)
+            local dm = state.danmaku_status
+            if type(dm) == "table" and dm.state == "loaded"
+                and type(dm.bins) == "table" and #dm.bins > 0 and (tonumber(dm.bin_sec) or 0) > 0 then
+                local idx = math.floor(sec / dm.bin_sec) + 1
+                if idx >= 1 and idx <= #dm.bins then
+                    return ts .. "  ·  " .. tostring(math.floor(tonumber(dm.bins[idx]) or 0)) .. " 條彈幕"
+                end
+            end
+            return ts
+        end,
     }
+    local function is_bili_back_seek_pct(pct)
+        if not mp.get_property_bool("user-data/playback-guard/bili-m4s", false) then return false end
+        local dur = state.duration or mp.get_property_number("duration", 0) or 0
+        local max_v = mp.get_property_number("user-data/playback-guard/max-visited", 0) or 0
+        if dur <= 0 or max_v <= 15 then return false end
+        local target = dur * pct / 100
+        if target >= (max_v - 10) then return false end
+        local dcs = mp.get_property_native("demuxer-cache-state")
+        if type(dcs) == "table" and type(dcs["seekable-ranges"]) == "table" then
+            for _, r in ipairs(dcs["seekable-ranges"]) do
+                if r.start and r["end"] and target >= (r.start - 1.0) and target <= (r["end"] + 1.0) then return false end
+            end
+        end
+        return true
+    end
     local function finish_seek_drag(el)
-        if state.playing_and_seeking then
-            if not el.state.was_paused and not mp.get_property_bool("eof-reached") and user_opts.mouse_seek_pause then mp.commandv("cycle", "pause") end
+        if el.state.deferred_bili_pct ~= nil then
+            local dur = state.duration or mp.get_property_number("duration", 0) or 0
+            local target = dur * el.state.deferred_bili_pct / 100
+            local unpause = (not el.state.was_paused) or el.state.from_eof
+            el.state.deferred_bili_pct = nil
             state.playing_and_seeking = false
+            mp.commandv("script-message-to", "playback_guard", "safe-seek", tostring(target), unpause and "1" or "0")
+            return
+        end
+        if state.playing_and_seeking then
+            if (not el.state.was_paused or el.state.from_eof) and not mp.get_property_bool("eof-reached") and user_opts.mouse_seek_pause then
+                mp.set_property_bool("pause", false)
+            end
+            state.playing_and_seeking = false
+        elseif el.state.from_eof then
+            mp.set_property_bool("pause", false)
         end
     end
     ne.eventresponder["mouse_move"] = function(el)
@@ -3740,13 +3814,30 @@ local function osc_init()
         if not mp.get_property_bool("pause") and user_opts.mouse_seek_pause then mp.commandv("cycle", "pause") end
         local s = get_slider_value(el)
         if el.state.lastseek ~= s then
-            mp.commandv("seek", s, user_opts.seekbarkeyframes and "absolute-percent+keyframes" or "absolute-percent+exact")
+            if is_bili_back_seek_pct(s) then
+                el.state.deferred_bili_pct = s
+            else
+                el.state.deferred_bili_pct = nil
+                mp.commandv("seek", s, user_opts.seekbarkeyframes and "absolute-percent+keyframes" or "absolute-percent+exact")
+            end
             el.state.lastseek = s
         end
     end
     local function start_seek(el, mode)
-        el.state.mbtnleft, el.state.was_paused, state.playing_and_seeking = true, mp.get_property_bool("pause"), false
-        mp.commandv("seek", get_slider_value(el), mode)
+        local from_eof = mp.get_property_bool("eof-reached", false)
+        el.state.mbtnleft = true
+        el.state.from_eof = from_eof
+        el.state.was_paused = (not from_eof) and mp.get_property_bool("pause")
+        el.state.deferred_bili_pct = nil
+        state.playing_and_seeking = false
+        local s = get_slider_value(el)
+        if is_bili_back_seek_pct(s) then
+            el.state.deferred_bili_pct = s
+            el.state.lastseek = s
+        else
+            mp.commandv("seek", s, mode)
+            if from_eof then mp.set_property_bool("pause", false) end
+        end
     end
     ne.eventresponder["mbtn_left_down"] = function(el) start_seek(el, "absolute-percent+exact") end
     ne.eventresponder["shift+mbtn_left_down"] = function(el) start_seek(el, "absolute-percent+keyframes") end
@@ -4179,9 +4270,11 @@ mp.register_event("start-file", function()
     mp.set_property("ab-loop-a", "no")
     mp.set_property("ab-loop-b", "no")
     state.danmaku_present = false
+    state.danmaku_status = nil
     request_init()
 end)
 mp.observe_property("user-data/danmaku/present", "bool", function() update_danmaku_state() end)
+mp.observe_property("user-data/danmaku/status", "native", function() update_danmaku_state() end)
 mp.observe_property("user-data/danmaku-menu/open", "bool", function(_, is_open) if is_open then show_osc() end; request_tick() end)
 mp.observe_property("secondary-sub-visibility", "bool", function(_, val) state.danmaku_enabled = val ~= false; request_tick() end)
 mp.observe_property("secondary-sid", "string", function() update_danmaku_state() end)
@@ -4406,7 +4499,7 @@ mp.register_script_message("glass-blur-clear", function(owner)
 end)
 mp.register_event("end-file", function()
     local cleared = false
-    for _, k in ipairs({"context-menu", "danmaku-menu", "b2y-menu", "quality-menu", "sponsorblock-skip"}) do
+    for _, k in ipairs({"context-menu", "danmaku-menu", "danmaku-list", "b2y-menu", "quality-menu", "sponsorblock-skip"}) do
         if ext_blur_rects[k] ~= nil then ext_blur_rects[k] = nil; cleared = true end
     end
     if cleared then glass_blur_update(nil) end

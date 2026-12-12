@@ -30,11 +30,12 @@ local cookie_path = utils.join_path(os.getenv("TEMP") or utils.join_path(config_
 local SETTINGS_DEFAULT = {
     enabled = true, display_area = 0.75, opacity = 0.80, fontsize_pct = 1.00,
     speed_seconds = 10.0, sync_speed = false, font = "SimHei", bold = 1,
-    outline_type = "zhongmu", pakku = true,
+    outline_type = "zhongmu", pakku = true, anti_overlap = true,
 }
 
-local file_gen = 0
-local source_file, xmlfile, assfile, danmaku_track_id, pending_setsub_msg = nil, nil, nil, nil, nil
+local file_gen, status_gen = 0, 0
+local source_file, xmlfile, assfile, metafile, danmaku_track_id, pending_setsub_msg = nil, nil, nil, nil, nil, nil
+local last_source_tag = ""
 local created_files, sibling_danmakus, sibling_danmaku_index = {}, {}, 0
 local is_loading, is_converting, is_file_active, early_cid_loading = false, false, false, false
 
@@ -136,13 +137,83 @@ local function make_ass_path(src_path, suffix)
     return out, filename
 end
 
-local function build_convert_args(in_p, ass_p, extra)
+local function make_meta_path(ass_p)
+    if not ass_p or ass_p == "" then return nil end
+    local mp_out = ass_p:gsub("%.[aA][sS][sS]$", "_meta.json")
+    if mp_out == ass_p then mp_out = ass_p .. "_meta.json" end
+    created_files[normalize_path(mp_out)] = true
+    created_files[mp_out] = true
+    return mp_out
+end
+
+local function publish_status(tbl)
+    status_gen = status_gen + 1
+    local out = {
+        state = tbl.state or "idle",
+        source = tbl.source or "",
+        raw_count = tbl.raw_count or 0,
+        filtered_count = tbl.filtered_count or 0,
+        total_count = tbl.total_count or 0,
+        rendered_count = tbl.rendered_count or 0,
+        duration = tbl.duration or 0,
+        duration_source = tbl.duration_source or "",
+        bin_count = tbl.bin_count or 0,
+        bin_sec = tbl.bin_sec or 0,
+        max_bin = tbl.max_bin or 0,
+        bins = tbl.bins or {},
+        window_sec = tbl.window_sec or 10.0,
+        meta_path = tbl.meta_path or "",
+        message = tbl.message or "",
+        gen = status_gen,
+    }
+    mp.set_property_native("user-data/danmaku/status", out)
+end
+
+local function publish_loaded_meta(meta_p, source_tag)
+    metafile = meta_p
+    last_source_tag = source_tag or last_source_tag or ""
+    local parsed = nil
+    if meta_p and file_exists(meta_p) then
+        local f = io.open(meta_p, "r")
+        if f then
+            local raw = f:read("*a"); f:close()
+            parsed = raw and utils.parse_json(raw) or nil
+        end
+    end
+    if type(parsed) ~= "table" then
+        publish_status({ state = "loaded", source = last_source_tag, meta_path = meta_p or "" })
+        return nil
+    end
+    local total = tonumber(parsed.total_count) or 0
+    local st = total > 0 and "loaded" or "empty"
+    publish_status({
+        state = st,
+        source = last_source_tag,
+        raw_count = tonumber(parsed.raw_count) or total,
+        filtered_count = tonumber(parsed.filtered_count) or total,
+        total_count = total,
+        rendered_count = tonumber(parsed.rendered_count) or total,
+        duration = tonumber(parsed.duration) or 0,
+        duration_source = parsed.duration_source or "",
+        bin_count = tonumber(parsed.bin_count) or 0,
+        bin_sec = tonumber(parsed.bin_sec) or 0,
+        max_bin = tonumber(parsed.max_bin) or 0,
+        bins = type(parsed.bins) == "table" and parsed.bins or {},
+        window_sec = tonumber(parsed.window_sec) or 10.0,
+        meta_path = meta_p,
+        message = total > 0 and "" or "此影片暫無彈幕",
+    })
+    return parsed
+end
+
+local function build_convert_args(in_p, ass_p, extra, meta_p)
     local s = get_settings()
     local dm = s.speed_seconds
     if not s.sync_speed then
         local spd = mp.get_property_number("speed", 1.0)
         if spd > 0 then dm = dm * spd end
     end
+    local target_meta = meta_p or make_meta_path(ass_p)
     local args = {
         py_cmd, '-X', 'utf8', py_path,
         '-o', ass_p, '-s', '1920x1080',
@@ -153,11 +224,19 @@ local function build_convert_args(in_p, ass_p, extra)
         '-fn', s.font, '--bold', tostring(s.bold), '--outline-type', s.outline_type,
         s.pakku and '--pakku' or '--no-pakku',
     }
+    if target_meta then
+        args[#args + 1] = '--meta-out'; args[#args + 1] = target_meta
+        local dur = mp.get_property_number("duration", 0) or 0
+        if dur > 0 then
+            args[#args + 1] = '--duration'; args[#args + 1] = string.format("%.2f", dur)
+        end
+    end
+    if s.anti_overlap then args[#args + 1] = '-r' end
     for _, v in ipairs(extra or {}) do args[#args + 1] = v end
     local fp = get_filter_path()
     if file_exists(fp) then args[#args + 1] = '-flf'; args[#args + 1] = fp end
     if in_p then args[#args + 1] = in_p end
-    return args, s
+    return args, s, target_meta
 end
 
 local function is_ass_danmaku_file(filepath)
@@ -306,6 +385,7 @@ local function mount_ass_track(opts)
         if tid then
             danmaku_track_id = tostring(tid)
             mp.set_property("secondary-sid", danmaku_track_id)
+            mp.set_property("user-data/danmaku/track-id", danmaku_track_id)
             mp.set_property_native("user-data/danmaku/present", true)
             mp.set_property_bool("secondary-sub-visibility", vis)
             if mp.get_property("sid") == danmaku_track_id then
@@ -342,23 +422,28 @@ convert_and_mount = function(in_path, source_tag, custom_msg, callback)
     if assfile and normalize_path(in_path) == normalize_path(assfile) then return end
     is_converting = true
     source_file, xmlfile = in_path, in_path
+    last_source_tag = source_tag or "external"
     local filename
     assfile, filename = make_ass_path(in_path, "_danmaku_active.ass")
+    publish_status({ state = "converting", source = last_source_tag, message = "正在解析與排版彈幕..." })
     mp.osd_message("[彈幕] 正在載入並解析彈幕...", 1.5)
 
-    local args, s = build_convert_args(source_file, assfile)
+    local args, s, meta_p = build_convert_args(source_file, assfile)
     local gen = file_gen
     run_subproc(args, function(_, res)
         if gen ~= file_gen then return end
         is_converting = false
         if res and res.status == 0 then
             remove_current_track()
-            local msg = custom_msg or string.format("[彈幕] 外部彈幕載入完成！\n(Pakku智能合併: %s ｜ 字號: %d%% ｜ 區域: %d%%)",
-                s.pakku and "開啟" or "關閉", math.floor(s.fontsize_pct * 100), math.floor(s.display_area * 100))
+            local meta = publish_loaded_meta(meta_p, last_source_tag)
+            local cnt_tag = (meta and meta.total_count) and string.format("共 %d 條 ｜ ", meta.total_count) or ""
+            local msg = custom_msg or string.format("[彈幕] 外部彈幕載入完成！\n(%sPakku智能合併: %s ｜ 字號: %d%% ｜ 區域: %d%%)",
+                cnt_tag, s.pakku and "開啟" or "關閉", math.floor(s.fontsize_pct * 100), math.floor(s.display_area * 100))
             setsub(msg)
             mp.set_property_native("user-data/b2y/info", { status = "external", title = filename, source_file = source_file, candidates = {} })
             if callback then callback(true) end
         else
+            publish_status({ state = "error", source = last_source_tag, message = "外部彈幕轉換失敗" })
             mp.osd_message("[彈幕] 外部彈幕轉換失敗，請確認檔案格式是否正確", 3.0)
             if callback then callback(false) end
         end
@@ -372,7 +457,8 @@ local function reconvert_danmaku()
     if not assfile then assfile = make_ass_path(source_file, "_danmaku_active.ass") end
 
     is_converting = true
-    local args, s = build_convert_args(source_file, assfile)
+    publish_status({ state = "converting", source = last_source_tag, message = "正在重新排版彈幕..." })
+    local args, s, meta_p = build_convert_args(source_file, assfile)
     local gen = file_gen
     run_subproc(args, function(_, res)
         if gen ~= file_gen then return end
@@ -380,12 +466,14 @@ local function reconvert_danmaku()
         if res and res.status == 0 then
             local vis = mp.get_property_bool("secondary-sub-visibility", true)
             remove_current_track()
+            publish_loaded_meta(meta_p, last_source_tag)
             mount_ass_track({
                 delay = 0.08, preserve_vis = vis, msg_dur = 2.0,
-                msg = string.format("[彈幕] 彈幕已重新轉換 (Pakku: %s ｜ 字號: %d%% ｜ 區域: %d%%)",
-                    s.pakku and "開啟" or "關閉", math.floor(s.fontsize_pct * 100), math.floor(s.display_area * 100)),
+                msg = string.format("[彈幕] 彈幕已重新轉換 (防重疊: %s ｜ Pakku: %s ｜ 字號: %d%% ｜ 區域: %d%%)",
+                    s.anti_overlap and "開啟" or "關閉", s.pakku and "開啟" or "關閉", math.floor(s.fontsize_pct * 100), math.floor(s.display_area * 100)),
             })
         else
+            publish_status({ state = "error", source = last_source_tag, message = "彈幕重新轉換失敗" })
             mp.osd_message("[彈幕] 重新轉換失敗", 2.0)
         end
     end)
@@ -393,14 +481,28 @@ end
 
 local function handle_downloaded(vid)
     local py = "import sys,glob,os;d,v=sys.argv[1],sys.argv[2];fs=[f for f in glob.glob(os.path.join(d,'*.xml')) if os.path.isfile(f)];m=[f for f in fs if v and v.lower() in f.lower()];t=m or fs;print(max(t,key=os.path.getmtime) if t else '')"
+    local gen = file_gen
     run_subproc({ py_cmd, '-X', 'utf8', '-c', py, out_directory, vid or "" }, function(ok, res)
+        if gen ~= file_gen then return end
         local path = (ok and res and res.status == 0 and res.stdout) and res.stdout:gsub("%s+$", "") or ""
-        if path == "" then return end
+        if path == "" then
+            publish_status({ state = "empty", source = "bilibili_native", message = "未找到下載的彈幕檔案" })
+            return
+        end
         source_file, xmlfile = path, path
         assfile = make_ass_path(path, ".ass")
         created_files[normalize_path(source_file)] = true
-        local args = build_convert_args(source_file, assfile)
-        run_subproc(args, function(_, r2) if r2 and r2.status == 0 then setsub() end end)
+        publish_status({ state = "converting", source = "bilibili_native", message = "正在解析 B 站彈幕..." })
+        local args, _, meta_p = build_convert_args(source_file, assfile)
+        run_subproc(args, function(_, r2)
+            if gen ~= file_gen then return end
+            if r2 and r2.status == 0 then
+                publish_loaded_meta(meta_p, "bilibili_native")
+                setsub()
+            else
+                publish_status({ state = "error", source = "bilibili_native", message = "B 站彈幕轉換失敗" })
+            end
+        end)
     end)
 end
 
@@ -417,15 +519,17 @@ load_danmaku_by_cid = function(cid, callback)
         })
     end
     if file_exists(cached_xml) then
-        convert_and_mount(cached_xml, "cid", string.format("[彈幕] 已載入 B 站快取彈幕 (CID: %s)", safe_cid), callback)
+        convert_and_mount(cached_xml, "bilibili_cid", string.format("[彈幕] 已載入 B 站快取彈幕 (CID: %s)", safe_cid), callback)
         return publish_cid_info()
     end
 
     is_loading = true
+    last_source_tag = "bilibili_cid"
+    publish_status({ state = "loading", source = "bilibili_cid", message = "正在獲取 B 站彈幕..." })
     mp.osd_message(string.format("[彈幕] 正在獲取 B 站彈幕 (CID: %s)...", safe_cid), 2.5)
     local extra = { '--cid', safe_cid, '--save-xml', cached_xml }
     if file_exists(cookie_path) then extra[#extra + 1] = '--cookies'; extra[#extra + 1] = cookie_path end
-    local args, s = build_convert_args(nil, target_ass, extra)
+    local args, s, meta_p = build_convert_args(nil, target_ass, extra)
     created_files[normalize_path(cached_xml)] = true
     created_files[normalize_path(target_ass)] = true
 
@@ -436,14 +540,19 @@ load_danmaku_by_cid = function(cid, callback)
         if res and res.status == 0 and file_exists(target_ass) then
             source_file, xmlfile, assfile = cached_xml, cached_xml, target_ass
             remove_current_track()
-            setsub(string.format("[彈幕] B 站彈幕載入完成 (CID: %s)！\n(Pakku智能合併: %s ｜ 字號: %d%% ｜ 區域: %d%%)",
-                safe_cid, s.pakku and "開啟" or "關閉", math.floor(s.fontsize_pct * 100), math.floor(s.display_area * 100)))
+            local meta = publish_loaded_meta(meta_p, "bilibili_cid")
+            local cnt_tag = (meta and meta.total_count) and string.format("共 %d 條 ｜ ", meta.total_count) or ""
+            setsub(string.format("[彈幕] B 站彈幕載入完成 (CID: %s)！\n(%sPakku智能合併: %s ｜ 字號: %d%% ｜ 區域: %d%%)",
+                safe_cid, cnt_tag, s.pakku and "開啟" or "關閉", math.floor(s.fontsize_pct * 100), math.floor(s.display_area * 100)))
             publish_cid_info()
         else
             mp.msg.warn(string.format("[mpv-danmaku] 透過 CID: %s 線上下載彈幕失敗，自動啟動備援解析", safe_cid))
             local path = mp.get_property("path") or ""
             if path:find("bilibili%.com") or path:find("b23%.tv") then load_bilibili_danmaku(path)
-            else mp.osd_message(string.format("[彈幕] 獲取 B 站彈幕失敗 (CID: %s)", safe_cid), 3.0) end
+            else
+                publish_status({ state = "error", source = "bilibili_cid", message = "獲取 B 站彈幕失敗" })
+                mp.osd_message(string.format("[彈幕] 獲取 B 站彈幕失敗 (CID: %s)", safe_cid), 3.0)
+            end
             if callback then callback(false) end
         end
     end)
@@ -452,6 +561,8 @@ end
 load_bilibili_danmaku = function(biliurl)
     if is_loading then return end
     is_loading = true
+    last_source_tag = "bilibili_native"
+    publish_status({ state = "loading", source = "bilibili_native", message = "正在下載 B 站彈幕..." })
     local vid = extract_bili_id(biliurl) or ""
     local args = { ytdlp_cmd }
     local ck = get_active_cookie_path()
@@ -469,6 +580,8 @@ load_bilibili_danmaku = function(biliurl)
             mp.set_property_native("user-data/b2y/info", {
                 status = "bilibili_native", bvid = vid, title = mp.get_property("media-title") or vid, candidates = {},
             })
+        else
+            publish_status({ state = "error", source = "bilibili_native", message = "下載 B 站彈幕失敗" })
         end
     end)
 end
@@ -496,6 +609,8 @@ local function trigger_b2y(override_bvid, check_clipboard, custom_query)
     end
     if not target_bvid and (title == "" or title:match("^https?://")) then is_loading = false; return end
 
+    last_source_tag = "b2y"
+    publish_status({ state = "loading", source = "b2y", message = "正在檢索並匹配 B 站彈幕..." })
     mp.osd_message("[B2Y] 正在檢索並匹配 B 站彈幕...", 2.0)
     local extra = (target_bvid and target_bvid ~= "") and { '--bvid', target_bvid } or nil
     local gen = file_gen
@@ -503,9 +618,13 @@ local function trigger_b2y(override_bvid, check_clipboard, custom_query)
         if gen ~= file_gen then return end
         is_loading = false
         local data = (ok and res and res.status == 0 and res.stdout) and utils.parse_json(res.stdout) or nil
-        if not data then return mp.osd_message("[B2Y] 彈幕匹配逾時或失敗", 2.5) end
+        if not data then
+            publish_status({ state = "error", source = "b2y", message = "B2Y 彈幕匹配逾時或失敗" })
+            return mp.osd_message("[B2Y] 彈幕匹配逾時或失敗", 2.5)
+        end
         if data.status ~= "ok" or not data.xml_path then
             local msg = data.message or "未在 B 站搜尋到相符彈幕"
+            publish_status({ state = "empty", source = "b2y", message = msg })
             mp.osd_message("[B2Y] " .. msg .. " (可按 Alt+y 開啟面板手動匹配)", 3.0)
             return mp.set_property_native("user-data/b2y/info", {
                 status = "not_found", yt_title = mp.get_property("media-title") or "",
@@ -524,14 +643,18 @@ local function trigger_b2y(override_bvid, check_clipboard, custom_query)
         })
         if data.bvid then mp.commandv("script-message", "sponsorblock-load-bvid", data.bvid) end
 
-        local args = build_convert_args(source_file, assfile)
+        publish_status({ state = "converting", source = "b2y", message = "正在解析匹配的 B 站彈幕..." })
+        local args, _, meta_p = build_convert_args(source_file, assfile)
         run_subproc(args, function(cok, cres)
             if gen ~= file_gen then return end
             if cok and cres and cres.status == 0 then
+                local meta = publish_loaded_meta(meta_p, "b2y")
                 setsub()
+                local cnt = (meta and meta.total_count) or data.danmaku or 0
                 mp.osd_message(string.format("[B2Y] 成功匹配 B 站彈幕！\n%s\n(%s | %d 條彈幕)",
-                    ui.utf8_truncate(data.title or "", 20), data.bvid or "", data.danmaku or 0), 3.5)
+                    ui.utf8_truncate(data.title or "", 20), data.bvid or "", cnt), 3.5)
             else
+                publish_status({ state = "error", source = "b2y", message = "彈幕轉換 ASS 失敗" })
                 mp.osd_message("[B2Y] 彈幕轉換 ASS 失敗", 2.0)
             end
         end)
@@ -616,20 +739,42 @@ local function on_track_list_changed(_, tracks)
     end
 end
 
+local ai_zh_auto_muted = false
+local function mute_initial_ai_zh_sub()
+    if ai_zh_auto_muted then return end
+    local sid = mp.get_property("sid", "no")
+    if not sid or sid == "no" or sid == "" then return end
+    for _, t in ipairs(mp.get_property_native("track-list") or {}) do
+        if t.type == "sub" and tostring(t.id) == tostring(sid) then
+            if (t.lang or ""):lower() == "ai-zh" then
+                ai_zh_auto_muted = true
+                mp.set_property("sid", "no")
+                mp.msg.info("[mpv-danmaku] 已將開片自動選中的 B 站 AI 中文字幕 (ai-zh) 切回關閉，待手動開啟")
+            end
+            break
+        end
+    end
+end
+
 unloadsub = function()
     file_gen = file_gen + 1
     remove_current_track()
     mp.set_property("secondary-sid", "no")
-    source_file, xmlfile, assfile, pending_setsub_msg = nil, nil, nil, nil
+    source_file, xmlfile, assfile, metafile, pending_setsub_msg = nil, nil, nil, nil, nil
+    last_source_tag = ""
     is_loading, is_converting, is_file_active, early_cid_loading = false, false, false, false
+    ai_zh_auto_muted = false
     mp.set_property_native("options/sub-file-paths", "")
     mp.set_property("sub-auto", "fuzzy")
+    mp.set_property("user-data/danmaku/track-id", "")
     mp.set_property_native("user-data/danmaku/present", false)
+    publish_status({ state = "idle" })
     mp.set_property_native("user-data/b2y/info", {})
 end
 
 local function on_file_loaded()
     is_file_active = true
+    mute_initial_ai_zh_sub()
     if pending_setsub_msg and assfile and file_exists(assfile) then
         local msg = type(pending_setsub_msg) == "string" and pending_setsub_msg or nil
         pending_setsub_msg = nil
@@ -691,7 +836,10 @@ end)
 mp.observe_property("track-list", "native", on_track_list_changed)
 mp.register_event("start-file", function()
     is_file_active, pending_setsub_msg, early_cid_loading = false, nil, false
+    ai_zh_auto_muted = false
+    mp.set_property("user-data/danmaku/track-id", "")
     mp.set_property_native("user-data/danmaku/present", false)
+    if not is_loading and not is_converting then publish_status({ state = "idle" }) end
 end)
 mp.register_event("file-loaded", on_file_loaded)
 mp.register_event("end-file", unloadsub)

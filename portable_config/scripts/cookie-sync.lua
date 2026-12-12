@@ -2,7 +2,7 @@
 local utils = require 'mp.utils'
 local msg = require 'mp.msg'
 
-local include_youtube_cookies = false
+local include_youtube_cookies = true
 local mpv_root = mp.command_native({"expand-path", "~~/"})
 local user_cookie_file = utils.join_path(mpv_root, "cookies.txt")
 local temp_dir = os.getenv("TEMP") or utils.join_path(mpv_root, "cache")

@@ -390,6 +390,7 @@ mp.add_hook("on_load_fail", 20, function() handle_btr_load(true) end)
 
 mp.register_event("file-loaded", function()
     if not (runtime.is_accelerated and settings.osd_notify) then return end
+    if mp.get_property_bool("user-data/playback-guard/fast-reload", false) then return end
     local now = mp.get_time()
     if now - last_notify_time <= 3.0 then return end
     last_notify_time = now

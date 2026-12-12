@@ -355,9 +355,68 @@ def WriteCommentBilibiliPositioned(f, c, width, height, styleid):
         logging.warning('Invalid comment: %r', c[3] if len(c) > 3 else c)
 
 # --- Layout, Filtering, ASS Output ---
-def ProcessComments(comments, f, width, height, bottomReserved, fontface, fontsize, alpha, duration_marquee, duration_still, filters_regex, reduced, progress_callback, bold=1, outline_type='zhongmu', enable_pakku=True):
+def _write_meta_json(meta_out, raw_count, filtered_comments, final_comments, rendered_count, duration_marquee, duration_hint=0.0, bin_count=120):
+    if not meta_out:
+        return
+    bcount = max(10, min(240, int(bin_count or 120)))
+    max_t = 0.0
+    for c in filtered_comments:
+        t = float(c[0])
+        if t > max_t:
+            max_t = t
+    if duration_hint and duration_hint > 0:
+        dur = float(duration_hint)
+        dur_src = 'video'
+    else:
+        dur = max(max_t, 1.0)
+        dur_src = 'danmaku'
+    bin_sec = dur / bcount
+    bins = [0] * bcount
+    for c in filtered_comments:
+        t = float(c[0])
+        if t >= 0.0:
+            idx = int(t / bin_sec)
+            if idx >= bcount:
+                idx = bcount - 1
+            bins[idx] += 1
+    max_bin = max(bins) if bins else 0
+
+    items = []
+    for c in sorted(final_comments, key=lambda x: (float(x[0]), x[2])):
+        txt = ' '.join(str(c[3]).splitlines()).strip()
+        if not txt:
+            continue
+        col = int(c[5]) & 0xFFFFFF if isinstance(c[5], int) else 0xFFFFFF
+        mode = int(c[4]) if isinstance(c[4], int) else 4
+        cnt = int(c[9]) if len(c) > 9 and c[9] else 1
+        items.append([round(float(c[0]), 2), txt, f'{col:06X}', mode, cnt])
+
+    payload = {
+        'raw_count': int(raw_count),
+        'filtered_count': len(filtered_comments),
+        'total_count': len(items),
+        'rendered_count': int(rendered_count),
+        'duration': round(dur, 2),
+        'duration_source': dur_src,
+        'bin_count': bcount,
+        'bin_sec': round(bin_sec, 4),
+        'max_bin': int(max_bin),
+        'bins': bins,
+        'window_sec': round(float(duration_marquee), 2),
+        'items': items,
+    }
+    meta_dir = os.path.dirname(os.path.abspath(meta_out))
+    if meta_dir:
+        os.makedirs(meta_dir, exist_ok=True)
+    tmp_path = meta_out + '.tmp'
+    with open(tmp_path, 'w', encoding='utf-8') as mf:
+        json.dump(payload, mf, ensure_ascii=False, separators=(',', ':'))
+    os.replace(tmp_path, meta_out)
+
+def ProcessComments(comments, f, width, height, bottomReserved, fontface, fontsize, alpha, duration_marquee, duration_still, filters_regex, reduced, progress_callback, bold=1, outline_type='zhongmu', enable_pakku=True, stats_out=None):
     styleid = 'Danmaku2ASS_%04x' % random.randint(0, 0xffff)
     WriteASSHead(f, width, height, fontface, fontsize, alpha, styleid, bold, outline_type)
+    raw_count = len(comments)
 
     active = [r for r in (filters_regex or []) if r]
     combined, fallback = None, []
@@ -379,9 +438,19 @@ def ProcessComments(comments, f, width, height, bottomReserved, fontface, fontsi
             if not (isinstance(c[4], int) and ((combined and combined.search(c[3])) or any(fr.search(c[3]) for fr in fallback)))
         ]
 
+    filtered_comments = comments
     if enable_pakku:
         comments = apply_pakku(comments)
+    final_comments = comments
+    if reduced:
+        rendered_count = _process_anti_overlap(comments, f, width, height, bottomReserved, fontsize, duration_marquee, duration_still, styleid, progress_callback)
+        if stats_out is not None:
+            stats_out.update({'raw_count': raw_count, 'filtered_comments': filtered_comments, 'final_comments': final_comments, 'rendered_count': rendered_count})
+        if progress_callback:
+            progress_callback(len(comments), len(comments))
+        return
     rows = [[None] * (height - bottomReserved + 1) for _ in range(4)]
+    rendered_count = 0
     for idx, c in enumerate(comments):
         if progress_callback and idx % 1000 == 0:
             progress_callback(idx, len(comments))
@@ -392,6 +461,7 @@ def ProcessComments(comments, f, width, height, bottomReserved, fontface, fontsi
                 if free >= c[7]:
                     MarkCommentRow(rows, c, row)
                     WriteComment(f, c, row, width, height, bottomReserved, fontsize, duration_marquee, duration_still, styleid)
+                    rendered_count += 1
                     break
                 row += free or 1
             else:
@@ -399,12 +469,124 @@ def ProcessComments(comments, f, width, height, bottomReserved, fontface, fontsi
                     row = FindAlternativeRow(rows, c, height, bottomReserved)
                     MarkCommentRow(rows, c, row)
                     WriteComment(f, c, row, width, height, bottomReserved, fontsize, duration_marquee, duration_still, styleid)
+                    rendered_count += 1
         elif c[4] == 'bilipos':
             WriteCommentBilibiliPositioned(f, c, width, height, styleid)
+            rendered_count += 1
         else:
             logging.warning('Invalid comment: %r', c[3])
+    if stats_out is not None:
+        stats_out.update({'raw_count': raw_count, 'filtered_comments': filtered_comments, 'final_comments': final_comments, 'rendered_count': rendered_count})
     if progress_callback:
         progress_callback(len(comments), len(comments))
+
+def _process_anti_overlap(comments, f, width, height, bottomReserved, fontsize, duration_marquee, duration_still, styleid, progress_callback):
+    usable_h = height - bottomReserved
+    if usable_h <= 0:
+        return 0
+    gap_y = max(6, math.ceil(fontsize * 0.14))
+    gap_x = max(32.0, fontsize * 0.8)
+    step = max(1, math.ceil(fontsize) + gap_y)
+    max_delay_marquee = min(1.5, duration_marquee * 0.2)
+    max_delay_still = min(0.8, duration_still * 0.2)
+    bucket_sec = 1.5
+    duration_max = max(duration_marquee, duration_still)
+
+    regular, bilipos = [], []
+    for c in comments:
+        if isinstance(c[4], int):
+            regular.append(c)
+        elif c[4] == 'bilipos':
+            bilipos.append(c)
+        else:
+            logging.warning('Invalid comment: %r', c[3])
+
+    regular.sort(key=lambda c: (int(c[0] // bucket_sec), -(c[9] if len(c) > 9 else 1), c[0], c[2]))
+
+    active = [[], [], [], []]
+    scheduled = []
+    last_bucket = None
+    total = len(comments)
+
+    for idx, c in enumerate(regular):
+        if progress_callback and idx % 1000 == 0:
+            progress_callback(idx, total)
+        pos = c[4]
+        if pos < 0 or pos >= 4:
+            logging.warning('Invalid comment: %r', c[3])
+            continue
+        t0 = c[0]
+        bucket = int(t0 // bucket_sec)
+        if bucket != last_bucket:
+            cutoff = bucket * bucket_sec - duration_max - 0.5
+            for p_idx in range(4):
+                if active[p_idx]:
+                    active[p_idx] = [a for a in active[p_idx] if a[0] >= cutoff]
+            last_bucket = bucket
+
+        h_raw = math.ceil(c[7])
+        h_occ = h_raw + gap_y
+        rowmax = usable_h - h_raw
+        if rowmax < 0:
+            if h_raw <= height:
+                rowmax = 0
+            else:
+                continue
+
+        is_still = pos in (1, 2)
+        max_delay = max_delay_still if is_still else max_delay_marquee
+        t_limit = t0 + max_delay
+        w_c = c[8]
+        placed_list = active[pos]
+
+        best_row, best_t = None, None
+        for row in range(0, rowmax + 1, step):
+            row_end = row + h_occ
+            intervals = []
+            for a in placed_list:
+                if a[1] < row_end and a[2] > row:
+                    if is_still:
+                        delta = duration_still
+                    else:
+                        w_max = a[3] if a[3] >= w_c else w_c
+                        denom = width + w_max
+                        delta = (duration_marquee * (w_max + gap_x) / denom) if denom > 0 else duration_marquee
+                    a_t = a[0]
+                    if a_t + delta <= t0 or a_t - delta >= t_limit:
+                        continue
+                    intervals.append((a_t - delta, a_t + delta))
+
+            if not intervals:
+                best_row, best_t = row, t0
+                break
+
+            intervals.sort(key=lambda iv: iv[0])
+            t_cur = t0
+            for lo, hi in intervals:
+                if lo >= t_cur:
+                    break
+                if hi > t_cur:
+                    t_cur = hi + 1e-4
+                    if t_cur > t_limit:
+                        t_cur = None
+                        break
+            if t_cur is not None:
+                if t_cur == t0:
+                    best_row, best_t = row, t0
+                    break
+                if best_t is None or t_cur < best_t:
+                    best_row, best_t = row, t_cur
+
+        if best_row is not None:
+            active[pos].append((best_t, best_row, best_row + h_occ, w_c))
+            scheduled.append((best_t, best_row, c))
+
+    scheduled.sort(key=lambda item: (item[0], item[1]))
+    for t_actual, row, c in scheduled:
+        WriteComment(f, c, row, width, height, bottomReserved, fontsize, duration_marquee, duration_still, styleid, start_time=t_actual)
+    for c in bilipos:
+        WriteCommentBilibiliPositioned(f, c, width, height, styleid)
+    return len(scheduled) + len(bilipos)
 
 def TestFreeRows(rows, c, row, width, height, bottomReserved, duration_marquee, duration_still):
     res, rowmax, target = 0, height - bottomReserved, None
@@ -464,7 +646,7 @@ def WriteASSHead(f, width, height, fontface, fontsize, alpha, styleid, bold=1, o
         f"[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
     )
 
-def WriteComment(f, c, row, width, height, bottomReserved, fontsize, duration_marquee, duration_still, styleid):
+def WriteComment(f, c, row, width, height, bottomReserved, fontsize, duration_marquee, duration_still, styleid, start_time=None):
     text = ASSEscape(c[3])
     count = c[9] if len(c) > 9 else 1
     if count > 1:
@@ -488,7 +670,8 @@ def WriteComment(f, c, row, width, height, bottomReserved, fontsize, duration_ma
         styles.append('\\c&H%s&' % ConvertColor(c[5]))
         if c[5] == 0x000000:
             styles.append('\\3c&HFFFFFF&')
-    f.write('Dialogue: 2,%s,%s,%s,,0000,0000,0000,,{%s}%s\n' % (ConvertTimestamp(c[0]), ConvertTimestamp(c[0] + duration), styleid, ''.join(styles), text))
+    t0 = c[0] if start_time is None else start_time
+    f.write('Dialogue: 2,%s,%s,%s,,0000,0000,0000,,{%s}%s\n' % (ConvertTimestamp(t0), ConvertTimestamp(t0 + duration), styleid, ''.join(styles), text))
 
 def ASSEscape(s):
     s = re.sub(r'\\+[hH]', ' ', str(s)).replace('\\', '\\\u200b').replace('{', '\\{').replace('}', '\\}')
@@ -627,15 +810,18 @@ def ReadComments(input_files, input_format, font_size=25.0, progress_callback=No
     comments.sort()
     return comments
 
-def Danmaku2ASS(input_files, input_format, output_file, stage_width, stage_height, reserve_blank=0, font_face='sans-serif', font_size=25.0, text_opacity=1.0, duration_marquee=5.0, duration_still=5.0, comment_filter=None, comment_filters_file=None, is_reduce_comments=False, progress_callback=None, bold=1, outline_type='zhongmu', enable_pakku=True):
+def Danmaku2ASS(input_files, input_format, output_file, stage_width, stage_height, reserve_blank=0, font_face='sans-serif', font_size=25.0, text_opacity=1.0, duration_marquee=5.0, duration_still=5.0, comment_filter=None, comment_filters_file=None, is_reduce_comments=False, progress_callback=None, bold=1, outline_type='zhongmu', enable_pakku=True, meta_out=None, duration_hint=0.0, bin_count=120):
     filters_regex = _load_filter_rules(comment_filter, comment_filters_file)
     comments = ReadComments(input_files, input_format, font_size)
+    stats_out = {} if meta_out else None
     fo = ConvertToFile(output_file, 'w', encoding='utf-8-sig', errors='replace', newline='\r\n') if output_file else sys.stdout
     try:
-        ProcessComments(comments, fo, stage_width, stage_height, reserve_blank, font_face, font_size, text_opacity, duration_marquee, duration_still, filters_regex, is_reduce_comments, progress_callback, bold, outline_type, enable_pakku)
+        ProcessComments(comments, fo, stage_width, stage_height, reserve_blank, font_face, font_size, text_opacity, duration_marquee, duration_still, filters_regex, is_reduce_comments, progress_callback, bold, outline_type, enable_pakku, stats_out=stats_out)
     finally:
         if output_file and fo != output_file and fo is not None:
             fo.close()
+    if meta_out and stats_out:
+        _write_meta_json(meta_out, stats_out['raw_count'], stats_out['filtered_comments'], stats_out['final_comments'], stats_out['rendered_count'], duration_marquee, duration_hint=duration_hint, bin_count=bin_count)
 
 def fetch_bilibili_cid_xml(cid, save_xml_path=None, cookie_file=None):
     headers = {
@@ -708,6 +894,9 @@ def main():
     p.add_argument('--cid', help='Bilibili CID to fetch online')
     p.add_argument('--save-xml', help='Save downloaded CID XML path')
     p.add_argument('--cookies', help='Cookie file for CID fetching')
+    p.add_argument('--meta-out', help='Write compact danmaku metadata/heatmap JSON to path')
+    p.add_argument('--duration', type=float, default=0.0, help='Optional video duration in seconds for heatmap bins')
+    p.add_argument('--bins', type=int, default=120, help='Number of heatmap density bins')
     p.add_argument('file', nargs='*', help='Comment file(s) to process')
     args = p.parse_args()
 
@@ -725,7 +914,7 @@ def main():
         width, height = (int(x) for x in str(args.size).split('x', 1))
     except ValueError:
         raise ValueError(f'Invalid stage size: {args.size!r}')
-    Danmaku2ASS(args.file, args.format, args.output, width, height, args.protect, args.font, args.fontsize, args.alpha, args.duration_marquee, args.duration_still, args.filter, args.filter_file, args.reduce, None, args.bold, args.outline_type, args.pakku)
+    Danmaku2ASS(args.file, args.format, args.output, width, height, args.protect, args.font, args.fontsize, args.alpha, args.duration_marquee, args.duration_still, args.filter, args.filter_file, args.reduce, None, args.bold, args.outline_type, args.pakku, meta_out=args.meta_out, duration_hint=args.duration, bin_count=args.bins)
 
 if __name__ == '__main__':
     main()

@@ -101,6 +101,34 @@ http_pool = HTTPConnectionPool(maxsize_per_host=32, timeout=3.5)
 probe_cache, probe_cache_lock = {}, threading.Lock()
 FILE_INFO_CACHE_TTL, FILE_INFO_CACHE_MAX_ENTRIES = 600.0, 128
 file_info_cache, file_info_cache_lock = collections.OrderedDict(), threading.Lock()
+HEADER_CACHE_MAX_ENTRIES, HEADER_CACHE_BYTES = 16, 256 * 1024
+header_cache, header_cache_lock = collections.OrderedDict(), threading.Lock()
+
+def get_cached_header(url: str):
+    try:
+        key = urllib.parse.urlparse(url).path
+    except Exception:
+        key = url
+    with header_cache_lock:
+        entry = header_cache.get(key)
+        if entry:
+            if time.time() - entry["ts"] < FILE_INFO_CACHE_TTL:
+                header_cache.move_to_end(key)
+                return entry["data"]
+            del header_cache[key]
+    return None
+
+def put_cached_header(url: str, data: bytes):
+    if not data or len(data) > HEADER_CACHE_BYTES:
+        return
+    try:
+        key = urllib.parse.urlparse(url).path
+    except Exception:
+        key = url
+    with header_cache_lock:
+        if len(header_cache) >= HEADER_CACHE_MAX_ENTRIES:
+            header_cache.popitem(last=False)
+        header_cache[key] = {"data": data, "ts": time.time()}
 
 class NodeHealthTracker:
     def __init__(self):
@@ -585,6 +613,15 @@ class BTRStreamingHandler(http.server.BaseHTTPRequestHandler):
             return self.stream_direct_passthrough(swap_node(target_url, target_host), range_header)
 
         total_size, content_type = meta["total_size"], meta["content_type"]
+        if req_start >= total_size:
+            try:
+                self.send_response(416)
+                self.send_header("Content-Range", f"bytes */{total_size}")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+            except CLIENT_DROP_ERRS:
+                pass
+            return
         if req_end is None or req_end >= total_size:
             req_end = total_size - 1
         content_len = max(0, req_end - req_start + 1)
@@ -624,17 +661,22 @@ class BTRStreamingHandler(http.server.BaseHTTPRequestHandler):
                             engine_stats.record_bytes(len(chunk))
                         http_pool.release_connection(key, conn, close=False)
                         health_tracker.record_success(host, latency_ms=(ttfb or 0.0) * 1000.0)
+                        if bytes_sent < content_len:
+                            self.close_connection = True
                         return
                     resp.read()
                 except CLIENT_DROP_ERRS:
+                    self.close_connection = True
                     http_pool.release_connection(key, conn, close=True)
                     return
                 except Exception:
                     if bytes_sent > 0:
+                        self.close_connection = True
                         http_pool.release_connection(key, conn, close=True)
                         return
                 http_pool.release_connection(key, conn, close=True)
                 health_tracker.record_failure(host)
+            self.close_connection = True
             return
 
         controller = DynamicThreadController(requested_threads=threads, auto_threads=auto_threads, is_audio=is_audio_or_small)
@@ -649,6 +691,13 @@ class BTRStreamingHandler(http.server.BaseHTTPRequestHandler):
 
         downloaded, completed, in_flight = {}, set(), {}
         active_tasks = next_to_submit = consumer_idx = 0
+        # Instant 0ms header serve from RAM cache when reopening a stream (e.g. fast demuxer reset)
+        if req_start == 0 and chunks:
+            cached_hdr = get_cached_header(target_url)
+            if cached_hdr and len(cached_hdr) == (chunks[0][2] - chunks[0][1] + 1):
+                completed.add(0)
+                downloaded[0] = cached_hdr
+                next_to_submit = 1
         lock = threading.Lock()
         cond = threading.Condition(lock)
         stop = threading.Event()
@@ -714,7 +763,10 @@ class BTRStreamingHandler(http.server.BaseHTTPRequestHandler):
                                         is_winner = ci not in completed
                                         if is_winner:
                                             completed.add(ci)
-                                            downloaded[ci] = bytes(buf)
+                                            data_bytes = bytes(buf)
+                                            downloaded[ci] = data_bytes
+                                            if ci == 0 and cs == 0 and len(data_bytes) <= HEADER_CACHE_BYTES:
+                                                put_cached_header(target_url, data_bytes)
                                             cond.notify_all()
                                     if is_winner:
                                         health_tracker.record_success(host, latency_ms=ttfb * 1000.0, speed_mbps=speed)
@@ -759,6 +811,7 @@ class BTRStreamingHandler(http.server.BaseHTTPRequestHandler):
         for item in init_batch:
             executor.submit(fetch_chunk, *item)
 
+        stream_complete = False
         try:
             for ci, cs, ce in chunks:
                 with cond:
@@ -793,9 +846,13 @@ class BTRStreamingHandler(http.server.BaseHTTPRequestHandler):
                     batch = next_batch()
                 for item in batch:
                     executor.submit(fetch_chunk, *item)
+            else:
+                stream_complete = True
         except CLIENT_DROP_ERRS:
             pass
         finally:
+            if not stream_complete:
+                self.close_connection = True
             stop.set()
             with cond:
                 cond.notify_all()
@@ -803,6 +860,8 @@ class BTRStreamingHandler(http.server.BaseHTTPRequestHandler):
 
     def stream_direct_passthrough(self, stream_url, range_header):
         headers = {**DEFAULT_HEADERS, **({"Range": range_header} if range_header else {})}
+        headers_sent = False
+        stream_complete = False
         try:
             with urllib.request.urlopen(urllib.request.Request(stream_url, headers=headers), timeout=8) as resp:
                 self.send_response(resp.status)
@@ -810,11 +869,22 @@ class BTRStreamingHandler(http.server.BaseHTTPRequestHandler):
                     if k.lower() in ("content-type", "content-length", "content-range", "accept-ranges"):
                         self.send_header(k, v)
                 self.end_headers()
+                headers_sent = True
                 while chunk := resp.read(128 * 1024):
                     self.wfile.write(chunk)
                     engine_stats.record_bytes(len(chunk))
+                stream_complete = True
         except Exception:
-            pass
+            if not headers_sent:
+                try:
+                    self.send_response(502)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                except Exception:
+                    pass
+        finally:
+            if not stream_complete:
+                self.close_connection = True
 
 class ReusableThreadingServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
     allow_reuse_address = True
