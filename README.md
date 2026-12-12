@@ -157,9 +157,3 @@
 | **i** | 顯示 / 關閉詳細媒體硬體資訊統計面板 (OSD Stats) |
 | **` (波浪鍵)** | 開啟 MPV 終端控制台 |
 | **滑鼠右鍵 / Menu鍵** | 彈出繁體中文階層式功能選單 (Context Menu) |
-
-
-└── sponsorblock_shared/      # SponsorBlock Python 後端腳本
-
-
-
