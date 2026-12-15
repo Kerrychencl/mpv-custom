@@ -506,19 +506,35 @@ local function handle_downloaded(vid)
     end)
 end
 
-load_danmaku_by_cid = function(cid, callback)
+local CACHE_TTL_SEC = 300
+
+local function is_cache_fresh(p, ttl)
+    if not p or p == "" then return false end
+    local info = utils.file_info(p)
+    if not (info and info.is_file and info.size and info.size > 0 and info.mtime) then
+        return false
+    end
+    local age = os.time() - info.mtime
+    return age >= 0 and age < (ttl or CACHE_TTL_SEC)
+end
+
+load_danmaku_by_cid = function(cid, callback, force_refresh)
     if not cid or cid == "" or is_loading or is_converting then return end
     local safe_cid = tostring(cid):match("%d+")
     if not safe_cid then return end
     local cached_xml = utils.join_path(out_directory, "bilibili_cid_" .. safe_cid .. ".xml"):gsub("/", "\\")
     local target_ass = utils.join_path(out_directory, "bilibili_cid_" .. safe_cid .. "_danmaku_active.ass"):gsub("/", "\\")
+    created_files[normalize_path(cached_xml)] = true
+    created_files[cached_xml] = true
+    created_files[normalize_path(target_ass)] = true
+    created_files[target_ass] = true
 
     local function publish_cid_info()
         mp.set_property_native("user-data/b2y/info", {
             status = "bilibili_cid", cid = safe_cid, title = mp.get_property("media-title") or ("CID: " .. safe_cid), candidates = {},
         })
     end
-    if file_exists(cached_xml) then
+    if not force_refresh and is_cache_fresh(cached_xml, CACHE_TTL_SEC) then
         convert_and_mount(cached_xml, "bilibili_cid", string.format("[彈幕] 已載入 B 站快取彈幕 (CID: %s)", safe_cid), callback)
         return publish_cid_info()
     end
@@ -530,8 +546,6 @@ load_danmaku_by_cid = function(cid, callback)
     local extra = { '--cid', safe_cid, '--save-xml', cached_xml }
     if file_exists(cookie_path) then extra[#extra + 1] = '--cookies'; extra[#extra + 1] = cookie_path end
     local args, s, meta_p = build_convert_args(nil, target_ass, extra)
-    created_files[normalize_path(cached_xml)] = true
-    created_files[normalize_path(target_ass)] = true
 
     local gen = file_gen
     run_subproc(args, function(_, res)
@@ -567,7 +581,7 @@ load_bilibili_danmaku = function(biliurl)
     local args = { ytdlp_cmd }
     local ck = get_active_cookie_path()
     if ck then args[#args + 1] = "--cookies"; args[#args + 1] = ck end
-    for _, v in ipairs({ biliurl, '--skip-download', '--write-subs', '--retries', '3', '--paths', out_directory }) do
+    for _, v in ipairs({ biliurl, '--skip-download', '--write-subs', '--force-overwrites', '--retries', '3', '--paths', out_directory }) do
         args[#args + 1] = v
     end
     mp.osd_message("正在獲取 B 站彈幕...", 2.0)
@@ -772,7 +786,8 @@ unloadsub = function()
     mp.set_property_native("user-data/b2y/info", {})
 end
 
-local function on_file_loaded()
+local function on_file_loaded(force_refresh)
+    local force = (force_refresh == true)
     is_file_active = true
     mute_initial_ai_zh_sub()
     if pending_setsub_msg and assfile and file_exists(assfile) then
@@ -783,21 +798,21 @@ local function on_file_loaded()
     if is_loading or is_converting or danmaku_track_id then return end
 
     local opt_cid = mp.get_opt("cid")
-    if opt_cid and opt_cid ~= "" then return load_danmaku_by_cid(opt_cid) end
+    if opt_cid and opt_cid ~= "" then return load_danmaku_by_cid(opt_cid, nil, force) end
 
     for _, t in ipairs(mp.get_property_native("track-list") or {}) do
         if t.lang == "danmaku" and t["external-filename"] then
             local cid = t["external-filename"]:match("[/\\](%d-)%.xml$")
             if cid and cid ~= "" then
                 if t.id then mp.commandv("sub-remove", t.id) end
-                return load_danmaku_by_cid(cid)
+                return load_danmaku_by_cid(cid, nil, force)
             end
         end
     end
 
     local path = mp.get_property("path") or ""
     local url_cid = path:match("[?&]cid=(%d+)")
-    if url_cid and url_cid ~= "" then return load_danmaku_by_cid(url_cid) end
+    if url_cid and url_cid ~= "" then return load_danmaku_by_cid(url_cid, nil, force) end
 
     local low = path:lower()
     if low:match("http") and (low:match("bilibili%.com") or low:match("b23%.tv")) then
@@ -806,7 +821,7 @@ local function on_file_loaded()
             return unloadsub()
         end
         local cid = extract_bili_cid()
-        if cid and cid ~= "" then return load_danmaku_by_cid(cid) end
+        if cid and cid ~= "" then return load_danmaku_by_cid(cid, nil, force) end
         return load_bilibili_danmaku(path)
     elseif low:match("http") and (low:match("youtube%.com") or low:match("youtu%.be")) then
         return trigger_b2y(nil, false)
@@ -841,13 +856,13 @@ mp.register_event("start-file", function()
     mp.set_property_native("user-data/danmaku/present", false)
     if not is_loading and not is_converting then publish_status({ state = "idle" }) end
 end)
-mp.register_event("file-loaded", on_file_loaded)
+mp.register_event("file-loaded", function() on_file_loaded(false) end)
 mp.register_event("end-file", unloadsub)
 mp.register_event("shutdown", function()
     for p in pairs(created_files) do os.remove(p); os.remove(p .. ".part") end
 end)
 
-mp.add_key_binding("B", "reload-danmaku", function() unloadsub(); on_file_loaded() end)
+mp.add_key_binding("B", "reload-danmaku", function() unloadsub(); on_file_loaded(true) end)
 mp.add_key_binding(nil, "load-external-danmaku", load_external_danmaku)
 mp.add_key_binding(nil, "pick-external-danmaku", pick_external_danmaku)
 mp.add_key_binding(nil, "cycle-sibling-danmaku", cycle_sibling_danmaku)

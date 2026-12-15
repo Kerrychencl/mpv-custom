@@ -33,6 +33,7 @@ _sp_*
 *.port
 prove-it/
 .agents/
+.mcp-trash/
 
 # 3. Large binaries, runtimes, media files & screenshots
 *.exe

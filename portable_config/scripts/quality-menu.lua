@@ -179,6 +179,21 @@ local function process_json(json)
     sort_by(v_fmts, opts.sort_video)
     sort_by(a_fmts, opts.sort_audio)
 
+    local raw_v = {}
+    for i, f in ipairs(v_fmts) do
+        raw_v[i] = {
+            id = tostring(f.format_id or ''),
+            width = tonumber(f.width) or 0,
+            height = tonumber(f.height) or 0,
+            fps = tonumber(f.fps) or 0,
+            tbr = tonumber(f.tbr) or 0,
+            vbr = tonumber(f.vbr) or 0,
+            vcodec = type(f.vcodec) == 'string' and f.vcodec or '',
+            dynamic_range = type(f.dynamic_range) == 'string' and f.dynamic_range or '',
+            format_note = type(f.format_note) == 'string' and f.format_note or '',
+        }
+    end
+
     local size_units = { 'B  ', 'KiB', 'MiB', 'GiB' }
     local br_units = { 'Kbps', 'Mbps', 'Gbps' }
     for _, f in ipairs(all) do
@@ -208,7 +223,21 @@ local function process_json(json)
         audio_formats = convert(a_fmts, opts.columns_audio.all),
         video_active_id = req_v,
         audio_active_id = req_a,
+        raw_video_formats = raw_v,
     }
+end
+
+local function publish_quality_state()
+    local d = current_url and url_data[current_url] or nil
+    if not (current_url and d and d.raw_video_formats) then
+        mp.set_property_native('user-data/quality-menu/state', nil)
+        return
+    end
+    mp.set_property_native('user-data/quality-menu/state', {
+        url = current_url,
+        active_id = d.video_active_id or '',
+        formats = d.raw_video_formats,
+    })
 end
 
 local function get_url()
@@ -234,6 +263,7 @@ local function set_format(url, v_id, a_id)
     local d = url_data[url]
     if not d or (d.video_active_id == v_id and d.audio_active_id == a_id) then return end
     d.video_active_id, d.audio_active_id = v_id, a_id
+    publish_quality_state()
     local cur = mp.get_property('path') or ''
     if url == cur or url == cur:gsub('^ytdl://', '') then reload_resume() end
 end
@@ -636,6 +666,7 @@ mp.register_event('start-file', function()
     local new_url = get_url()
     local changed = current_url ~= new_url
     current_url = new_url
+    publish_quality_state()
     if not new_url then return menu_close() end
     if (opts.start_with_menu and changed) or open_kind then
         menu_open(open_kind or 'video')
@@ -683,9 +714,13 @@ mp.observe_property('user-data/mpv/ytdl/json-subprocess-result', 'native', funct
         data.audio_active_id = sanitize_id(prev.audio_active_id, data.audio_formats)
     end
     url_data[current_url] = data
+    publish_quality_state()
     if open_kind and is_fetching_msg then menu_open(open_kind) end
 end)
 
-mp.register_event('end-file', menu_close)
+mp.register_event('end-file', function()
+    menu_close()
+    mp.set_property_native('user-data/quality-menu/state', nil)
+end)
 mp.register_event('shutdown', menu_close)
 mp.register_script_message('sync-browser-cookies', function() url_data = {} end)
