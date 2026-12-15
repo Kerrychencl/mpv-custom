@@ -36,12 +36,19 @@ OVERSEAS_HOSTS = [
     "upos-hz-mirrorakam.akamaized.net",
 ]
 LIVE_HOSTS = [
-    "d1--cn-gotcha01.bilivideo.com",
-    "d1--cn-gotcha04.bilivideo.com",
-    "d1--cn-gotcha05.bilivideo.com",
-    "d1--cn-gotcha07.bilivideo.com",
+    "d1--cn-gotcha204.bilivideo.com",
+    "d1--cn-gotcha208.bilivideo.com",
+    "d1--ov-gotcha208.bilivideo.com",
+    "d1--ov-gotcha208b.bilivideo.com",
 ]
-ALLOWED_DOMAINS = ("bilivideo.com", "bilivideo.cn", "akamaized.net", "bilibili.com", "hdslb.com")
+ALLOWED_DOMAINS = (
+    "bilivideo.com", "bilivideo.cn", "bilivideo.net", "akamaized.net",
+    "bilibili.com", "hdslb.com", "szbdyd.com", "xycdn.com",
+    "mountaintoys.cn", "nexusedgeio.com", "ahdohpiechei.com",
+    "smtcdns.net", "smtcdns.com",
+)
+PROXY_WRAP_RE = re.compile(r"^(https?:)//[\w.-]+\.smtcdns\.(?:net|com)/([\w-]+\.bilivideo\.(?:com|cn|net))(/.*)$", re.I)
+P2P_HOST_RE = re.compile(r"(?:^|\.)(?:mcdn\.bilivideo\.(?:com|cn|net)|szbdyd\.com|mountaintoys\.cn|nexusedgeio\.com|ahdohpiechei\.com)$", re.I)
 DEFAULT_HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36",
     "Referer": "https://www.bilibili.com",
@@ -130,10 +137,115 @@ def put_cached_header(url: str, data: bytes):
             header_cache.popitem(last=False)
         header_cache[key] = {"data": data, "ts": time.time()}
 
+class ByteRangeCache:
+    """Thread-safe non-overlapping LRU byte-range cache (up to 256 MB) for fast seek-back recovery."""
+    def __init__(self, limit_bytes: int = 256 * 1024 * 1024):
+        self.limit = max(0, int(limit_bytes))
+        self.lock = threading.Lock()
+        self.files = {}  # key -> {"total": int, "pieces": list of [start, end, bytes, used]}
+        self.size = 0
+        self.clock = 0
+
+    def _drop_locked(self, key):
+        f = self.files.pop(key, None)
+        if f:
+            for p in f["pieces"]:
+                self.size -= len(p[2])
+
+    def _evict_locked(self):
+        while self.size > self.limit and self.files:
+            oldest_tick, owner_key, oldest_idx = None, None, -1
+            for k, f in self.files.items():
+                for idx, p in enumerate(f["pieces"]):
+                    if oldest_tick is None or p[3] < oldest_tick:
+                        oldest_tick, owner_key, oldest_idx = p[3], k, idx
+            if owner_key is None:
+                return
+            pieces = self.files[owner_key]["pieces"]
+            removed = pieces.pop(oldest_idx)
+            self.size -= len(removed[2])
+            if not pieces:
+                self.files.pop(owner_key, None)
+
+    def get(self, key: str, start: int, end: int):
+        need = end - start + 1
+        if self.limit <= 0 or end < start or need > self.limit:
+            return None
+        with self.lock:
+            f = self.files.get(key)
+            if not f or end >= f["total"]:
+                return None
+            slices, at = [], start
+            for p in f["pieces"]:
+                if p[1] < at:
+                    continue
+                if p[0] > at:
+                    return None
+                to = min(p[1], end)
+                slices.append((p, at, to))
+                at = to + 1
+                if at > end:
+                    break
+            if at <= end:
+                return None
+            out = bytearray(need)
+            self.clock += 1
+            for p, s, e in slices:
+                out[s - start : e - start + 1] = p[2][s - p[0] : e - p[0] + 1]
+                p[3] = self.clock
+            return bytes(out)
+
+    def put(self, key: str, start: int, data: bytes, total: int):
+        n = len(data)
+        if self.limit <= 0 or n == 0 or n > self.limit or total <= 0 or (start + n - 1) >= total:
+            return
+        end = start + n - 1
+        with self.lock:
+            f = self.files.get(key)
+            if f and f["total"] != total:
+                self._drop_locked(key)
+                f = None
+            if not f:
+                f = {"total": total, "pieces": []}
+                self.files[key] = f
+            self.clock += 1
+            gaps, at = [], start
+            for p in f["pieces"]:
+                if p[1] < at:
+                    continue
+                if p[0] > end:
+                    break
+                if p[0] > at:
+                    gaps.append((at, p[0] - 1))
+                at = max(at, p[1] + 1)
+                if at > end:
+                    break
+            if at <= end:
+                gaps.append((at, end))
+            if not gaps:
+                return
+            for gs, ge in gaps:
+                seg = data[gs - start : ge - start + 1]
+                f["pieces"].append([gs, ge, seg, self.clock])
+                self.size += len(seg)
+            f["pieces"].sort(key=lambda x: x[0])
+            self._evict_locked()
+
+range_cache = ByteRangeCache()
+
+def address_of(url: str) -> str:
+    try:
+        p = urllib.parse.urlparse(url)
+        return (p.path or "") + (f"?{p.query}" if p.query else "")
+    except Exception:
+        return url or ""
+
 class NodeHealthTracker:
     def __init__(self):
         self.lock = threading.Lock()
         self.hosts = {h: self._default_entry() for h in MAINLAND_HOSTS + OVERSEAS_HOSTS + LIVE_HOSTS}
+        self.good_nodes = set()
+        self.good_addresses = collections.OrderedDict()
 
     @staticmethod
     def _default_entry(latency_ms=150.0, speed_mbps=20.0, fail_count=0, cooldown=0.0, probed=False):
@@ -170,13 +282,20 @@ class NodeHealthTracker:
             info["fail_count"] = max(info["fail_count"] + 1, 2)
             info["ewma_latency_ms"], info["cooldown_until"], info["probed"] = 9999.0, now + 60.0, True
 
-    def record_success(self, host: str, latency_ms: float = None, speed_mbps: float = None):
+    def record_success(self, host: str, latency_ms: float = None, speed_mbps: float = None, url: str = None):
         with self.lock:
             info = self.hosts.get(host)
             if not info:
-                self.hosts[host] = self._default_entry(latency_ms=latency_ms or 150.0, speed_mbps=speed_mbps or 20.0, probed=True)
-                return
+                info = self._default_entry(latency_ms=latency_ms or 150.0, speed_mbps=speed_mbps or 20.0, probed=True)
+                self.hosts[host] = info
             info["fail_count"], info["cooldown_until"] = 0, 0.0
+            self.good_nodes.add(host)
+            if url:
+                addr = address_of(url)
+                self.good_addresses[addr] = True
+                self.good_addresses.move_to_end(addr)
+                while len(self.good_addresses) > 64:
+                    self.good_addresses.popitem(last=False)
             if latency_ms is not None and latency_ms > 0:
                 info["ewma_latency_ms"] = (latency_ms if (not info.get("probed") or info["ewma_latency_ms"] >= 9000.0)
                                            else 0.3 * latency_ms + 0.7 * info["ewma_latency_ms"])
@@ -184,8 +303,12 @@ class NodeHealthTracker:
                 info["ewma_speed_mbps"] = 0.3 * speed_mbps + 0.7 * info["ewma_speed_mbps"]
             info["probed"] = True
 
-    def record_failure(self, host: str):
+    def record_failure(self, host: str, status_code: int = None, url: str = None):
         with self.lock:
+            if status_code is not None and 400 <= status_code < 500:
+                addr = address_of(url) if url else ""
+                if host in self.good_nodes and (not addr or addr not in self.good_addresses):
+                    return
             info = self.hosts.get(host)
             if not info:
                 self.hosts[host] = self._default_entry(latency_ms=500.0, speed_mbps=5.0, fail_count=1)
@@ -331,10 +454,20 @@ def is_live_url(url: str) -> bool:
     except Exception:
         return False
 
+def unwrap_proxy_url(url: str) -> str:
+    m = PROXY_WRAP_RE.match(url or "")
+    return f"{m.group(1)}//{m.group(2)}{m.group(3)}" if m else url
+
+def is_p2p_host(host: str) -> bool:
+    h = (host or "").lower()
+    if not h:
+        return False
+    return bool(P2P_HOST_RE.search(h)) or ("302" in h.split(".", 1)[0])
+
 def is_relay_url(url: str) -> bool:
     try:
         p = urllib.parse.urlparse(url)
-        if re.search(r'(?:^|\.)mcdn\.', p.hostname or '', re.I) or p.path.startswith('/v1/resource/'):
+        if is_p2p_host(p.hostname or "") or p.path.startswith('/v1/resource/'):
             return True
         return urllib.parse.parse_qs(p.query).get('os', [''])[0].lower() == 'mcdn'
     except Exception:
@@ -343,6 +476,7 @@ def is_relay_url(url: str) -> bool:
 def swap_node(raw_url: str, target_host: str) -> str:
     if not raw_url:
         return raw_url
+    raw_url = unwrap_proxy_url(raw_url)
     try:
         p = urllib.parse.urlparse(raw_url)
         if p.hostname in ("127.0.0.1", "localhost"):
@@ -355,7 +489,8 @@ def swap_node(raw_url: str, target_host: str) -> str:
             return raw_url
         if "akamaized.net" in target_host.lower() and "hdnts=" not in raw_url:
             target_host = OVERSEAS_HOSTS[0]
-        return urllib.parse.urlunparse((p.scheme or "https", target_host.lower(), p.path, p.params, p.query, p.fragment))
+        clean_host = target_host.lower().split(":", 1)[0]
+        return urllib.parse.urlunparse((p.scheme or "https", clean_host, p.path, p.params, p.query, p.fragment))
     except Exception:
         return raw_url
 
@@ -426,17 +561,20 @@ def probe_upstream_metadata(target_url: str, target_host: str, cdn_mode: str = "
             return None, None
         req = urllib.request.Request(swap_node(target_url, host), headers={**DEFAULT_HEADERS, "Range": "bytes=0-0"})
         t0 = time.perf_counter()
+        err_status = None
         try:
             with urllib.request.urlopen(req, timeout=1.8) as resp:
                 ct = resp.headers.get("Content-Type", "video/mp4")
                 m = re.match(r"bytes\s+\d+-\d+/(\d+)", resp.headers.get("Content-Range") or "")
                 if m:
-                    health_tracker.record_success(host, latency_ms=(time.perf_counter() - t0) * 1000.0)
+                    health_tracker.record_success(host, latency_ms=(time.perf_counter() - t0) * 1000.0, url=target_url)
                     return int(m.group(1)), ct
+        except urllib.error.HTTPError as e:
+            err_status = e.code
         except Exception:
             pass
         if not done.is_set():
-            health_tracker.record_failure(host)
+            health_tracker.record_failure(host, status_code=err_status, url=target_url)
         return None, None
 
     first = candidates[:2]
@@ -645,22 +783,39 @@ class BTRStreamingHandler(http.server.BaseHTTPRequestHandler):
         else:
             prefetch_window = min(max(threads, 4), 32)
 
+        range_cache_key = urllib.parse.urlparse(target_url).path or target_url
+
         # Small ranges / thumbnailer seeks bypass the chunk thread pool
         if content_len <= 256 * 1024 or is_thumb:
+            can_cache_small = content_len <= 256 * 1024
+            if can_cache_small:
+                cached_small = range_cache.get(range_cache_key, req_start, req_end)
+                if cached_small is not None:
+                    try:
+                        self.wfile.write(cached_small)
+                        engine_stats.record_bytes(len(cached_small))
+                    except CLIENT_DROP_ERRS:
+                        self.close_connection = True
+                    return
             for host in active_hosts[:3]:
                 conn, key, resp, _, ttfb = open_pooled_range(swap_node(target_url, host), f"bytes={req_start}-{req_end}", timeout=2.0)
                 if not resp:
-                    health_tracker.record_failure(host)
+                    health_tracker.record_failure(host, url=target_url)
                     continue
                 bytes_sent = 0
+                small_buf = bytearray() if can_cache_small else None
                 try:
                     if resp.status in (200, 206):
                         while chunk := resp.read(64 * 1024):
                             self.wfile.write(chunk)
+                            if small_buf is not None:
+                                small_buf.extend(chunk)
                             bytes_sent += len(chunk)
                             engine_stats.record_bytes(len(chunk))
                         http_pool.release_connection(key, conn, close=False)
-                        health_tracker.record_success(host, latency_ms=(ttfb or 0.0) * 1000.0)
+                        health_tracker.record_success(host, latency_ms=(ttfb or 0.0) * 1000.0, url=target_url)
+                        if small_buf is not None and bytes_sent == content_len:
+                            range_cache.put(range_cache_key, req_start, bytes(small_buf), total_size)
                         if bytes_sent < content_len:
                             self.close_connection = True
                         return
@@ -675,7 +830,7 @@ class BTRStreamingHandler(http.server.BaseHTTPRequestHandler):
                         http_pool.release_connection(key, conn, close=True)
                         return
                 http_pool.release_connection(key, conn, close=True)
-                health_tracker.record_failure(host)
+                health_tracker.record_failure(host, status_code=resp.status, url=target_url)
             self.close_connection = True
             return
 
@@ -724,6 +879,15 @@ class BTRStreamingHandler(http.server.BaseHTTPRequestHandler):
                 with lock:
                     if abort_check():
                         return
+                cached_chunk = range_cache.get(range_cache_key, cs, ce)
+                if cached_chunk is not None:
+                    with cond:
+                        if ci not in completed:
+                            completed.add(ci)
+                            downloaded[ci] = cached_chunk
+                            engine_stats.record_bytes(len(cached_chunk))
+                            cond.notify_all()
+                    return
                 engine_stats.inc_active_threads()
                 stats_inc = True
                 if preferred_host:
@@ -739,7 +903,7 @@ class BTRStreamingHandler(http.server.BaseHTTPRequestHandler):
                         conn, key, resp, t0, ttfb = open_pooled_range(swap_node(target_url, host), f"bytes={cs}-{ce}", retry_stale=True, abort_fn=abort_check)
                         if not resp:
                             if not abort_check():
-                                health_tracker.record_failure(host)
+                                health_tracker.record_failure(host, url=target_url)
                                 controller.record_chunk(ttfb=3.5, is_error=True)
                             continue
                         try:
@@ -769,7 +933,8 @@ class BTRStreamingHandler(http.server.BaseHTTPRequestHandler):
                                                 put_cached_header(target_url, data_bytes)
                                             cond.notify_all()
                                     if is_winner:
-                                        health_tracker.record_success(host, latency_ms=ttfb * 1000.0, speed_mbps=speed)
+                                        range_cache.put(range_cache_key, cs, data_bytes, total_size)
+                                        health_tracker.record_success(host, latency_ms=ttfb * 1000.0, speed_mbps=speed, url=target_url)
                                         controller.record_chunk(ttfb=ttfb, is_error=False)
                                     else:
                                         health_tracker.record_hedge_loser(host, latency_ms=ttfb * 1000.0)
@@ -781,12 +946,12 @@ class BTRStreamingHandler(http.server.BaseHTTPRequestHandler):
                                     pass
                             http_pool.release_connection(key, conn, close=True)
                             if not abort_check():
-                                health_tracker.record_failure(host)
+                                health_tracker.record_failure(host, status_code=resp.status, url=target_url)
                                 controller.record_chunk(ttfb=ttfb or 3.5, is_error=True)
                         except Exception:
                             http_pool.release_connection(key, conn, close=True)
                             if not abort_check():
-                                health_tracker.record_failure(host)
+                                health_tracker.record_failure(host, url=target_url)
                                 controller.record_chunk(ttfb=3.5, is_error=True)
             finally:
                 if stats_inc:

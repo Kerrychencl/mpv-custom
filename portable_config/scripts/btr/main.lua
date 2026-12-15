@@ -31,16 +31,16 @@ local ALL_NODES = {
     MAINLAND_HOSTS[3], MAINLAND_HOSTS[1], MAINLAND_HOSTS[2], MAINLAND_HOSTS[4],
 }
 local LIVE_HOSTS = {
-    "d1--cn-gotcha01.bilivideo.com",
-    "d1--cn-gotcha04.bilivideo.com",
-    "d1--cn-gotcha05.bilivideo.com",
-    "d1--cn-gotcha07.bilivideo.com",
+    "d1--cn-gotcha204.bilivideo.com",
+    "d1--cn-gotcha208.bilivideo.com",
+    "d1--ov-gotcha208.bilivideo.com",
+    "d1--ov-gotcha208b.bilivideo.com",
 }
 
 local DEFAULTS = {
     enabled = true, cdn_mode = "mainland", preferred_host = "upos-sz-mirrorali.bilivideo.com",
     engine_mode = "direct", threads = 24, auto_threads = true,
-    live_acceleration = true, osd_notify = true, fallback_enabled = true, current_tab = "network",
+    audio_acceleration = true, live_acceleration = true, osd_notify = true, fallback_enabled = true, current_tab = "network",
 }
 local settings = ui.load_json(settings_file, DEFAULTS)
 settings.threads = math.min(32, math.max(4, tonumber(settings.threads) or 24))
@@ -206,6 +206,37 @@ local function resolve_target_host(orig_host)
     return pref or settings.cdn_mode or orig_host or MAINLAND_HOSTS[3].id
 end
 
+local function unwrap_proxy_url(url)
+    if not url or url == "" then return url, false end
+    local scheme, outer, inner, rest = url:match("^(https?:)//([^/]+)/([^/]+)(/.*)$")
+    if scheme and outer and inner and rest then
+        local lo, li = outer:lower(), inner:lower()
+        if (lo:match("^[%w%.%-]+%.smtcdns%.net$") or lo:match("^[%w%.%-]+%.smtcdns%.com$"))
+           and li:match("^[%w%-]+%.bilivideo%.%a+$") then
+            return scheme .. "//" .. inner .. rest, true
+        end
+    end
+    return url, false
+end
+
+local function is_p2p_or_relay_url(url)
+    if not url or url == "" then return false end
+    local lower = url:lower()
+    if lower:find("mcdn%.") or lower:find("[?&]os=mcdn") or lower:find("/v1/resource/")
+       or lower:find("szbdyd%.com") or lower:find("mountaintoys%.cn")
+       or lower:find("nexusedgeio%.com") or lower:find("ahdohpiechei%.com") then
+        return true
+    end
+    local host = lower:match("://([^/:]+)") or ""
+    local first_label = host:match("^([^.]+)") or ""
+    return first_label:find("302", 1, true) ~= nil
+end
+
+local function is_bili_audio_url(url)
+    local lower = (url or ""):lower()
+    return (lower:find("%-302%d%d%.m4s") or lower:find("mime_type=audio")) ~= nil
+end
+
 local function is_bili_live_url(url)
     if not url or url == "" then return false end
     local lower = url:lower()
@@ -220,13 +251,17 @@ end
 
 local function is_bili_media_url(url)
     if not url or url == "" then return false end
-    if url:find("://127%.0%.0%.1") or url:find("://localhost") then return false end
-    if is_bili_live_url(url) then return false end
-    if url:find("bilivideo%.com") or url:find("bilivideo%.cn") or url:find("/upgcxcode/") then return true end
+    local lower = url:lower()
+    if lower:find("://127%.0%.0%.1") or lower:find("://localhost") then return false end
+    if is_bili_live_url(lower) then return false end
+    if lower:find("bilivideo%.com") or lower:find("bilivideo%.cn") or lower:find("bilivideo%.net") or lower:find("/upgcxcode/") then return true end
     local cur = (mp.get_property("path", "") or ""):lower()
-    local bili_origin = (cur:find("bilibili%.com") or cur:find("b23%.tv") or cur:find("bili2233%.cn") or cur:find("acg%.tv") or cur:find("bilivideo%.com")) ~= nil
-    if bili_origin and (url:find("akamaized%.net") or url:find("/v1/resource/")) then return true end
-    return (url:find("mcdn%.") or url:find("[?&]os=mcdn")) ~= nil
+    local bili_origin = (cur:find("bilibili%.com") or cur:find("b23%.tv") or cur:find("bili2233%.cn") or cur:find("acg%.tv")
+        or cur:find("bilivideo%.com") or cur:find("bilivideo%.cn") or cur:find("bilivideo%.net")) ~= nil
+    if bili_origin and (lower:find("akamaized%.net") or lower:find("xycdn%.com") or is_p2p_or_relay_url(lower)) then
+        return true
+    end
+    return (lower:find("mcdn%.bilivideo%.") or lower:find("[?&]os=mcdn")) ~= nil
 end
 
 local function url_encode(str)
@@ -244,20 +279,40 @@ local function clean_live_mcdn_url(raw_url, live_cdn)
     return #kept > 0 and (base .. "?" .. table.concat(kept, "&")) or base
 end
 
+local function rewrite_live_url(raw_url, live_cdn)
+    if not settings.live_acceleration then return raw_url, nil, false end
+    local unwrapped, was_wrapped = unwrap_proxy_url(raw_url)
+    local force_fallback = (runtime.live_host_idx or 1) > 1
+    if force_fallback and (was_wrapped or is_p2p_or_relay_url(unwrapped)) then
+        return clean_live_mcdn_url(unwrapped, live_cdn), live_cdn, true
+    end
+    if is_p2p_or_relay_url(unwrapped) then
+        return clean_live_mcdn_url(unwrapped, live_cdn), live_cdn, true
+    end
+    if was_wrapped then
+        return unwrapped, unwrapped:match("://([^/:]+)") or live_cdn, true
+    end
+    return raw_url, nil, false
+end
+
 local function rewrite_vod_entry(raw_url, engine_mode, port)
-    local orig = raw_url:match("://([^/:]+)") or ""
+    local unwrapped = unwrap_proxy_url(raw_url)
+    local orig = unwrapped:match("://([^/:]+)") or ""
+    if not settings.audio_acceleration and is_bili_audio_url(unwrapped) then
+        return unwrapped, orig, orig, unwrapped ~= raw_url
+    end
     local target = resolve_target_host(orig)
-    if target:find("akam") and not raw_url:find("hdnts=") then target = OVERSEAS_HOSTS[1].id end
+    if target:find("akam") and not unwrapped:find("hdnts=") then target = OVERSEAS_HOSTS[1].id end
     local auto_cdn = settings.cdn_mode == "auto" and (not settings.preferred_host or settings.preferred_host == "" or settings.preferred_host == "auto")
     local cdn_param = auto_cdn and "auto" or target
     if engine_mode == "ripper" and port and port > 0 then
         local u = string.format("http://127.0.0.1:%d/stream?url=%s&cdn=%s&threads=%d&auto_threads=%d",
-            port, url_encode(raw_url), cdn_param, settings.threads or 32, settings.auto_threads and 1 or 0)
+            port, url_encode(unwrapped), cdn_param, settings.threads or 32, settings.auto_threads and 1 or 0)
         return u, orig, (cdn_param == "auto" and not next(runtime.probe_results)) and "auto" or target, true
-    elseif raw_url:find("mcdn%.") or raw_url:find("/v1/resource/") then
-        return raw_url, orig, target, false
+    elseif is_p2p_or_relay_url(unwrapped) then
+        return unwrapped, orig, target, unwrapped ~= raw_url
     end
-    return raw_url:gsub("://[^/]+", "://" .. target, 1), orig, target, true
+    return unwrapped:gsub("://[^/]+", "://" .. target, 1), orig, target, true
 end
 
 local function rewrite_stream_filename(stream_path)
@@ -281,19 +336,21 @@ local function rewrite_stream_filename(stream_path)
             if is_bili_live_url(raw_url) then
                 is_live = true
                 if orig_host == "" then orig_host = raw_url:match("://([^/:]+)") or "" end
-                local is_mcdn = raw_url:find("mcdn%.") or raw_url:find("[?&]os=mcdn") or raw_url:find("/v1/resource/")
-                if settings.live_acceleration and is_mcdn then
-                    local clean = clean_live_mcdn_url(raw_url, live_cdn)
+                local next_url, ltarget, changed = rewrite_live_url(raw_url, live_cdn)
+                if changed then
                     count = count + 1
-                    return '%' .. #clean .. '%' .. clean .. props
+                    last_target = ltarget or live_cdn
+                    return '%' .. #next_url .. '%' .. next_url .. props
                 end
                 -- 原生官方直播節點 (gotcha, live-bvc 等)，保持不變
                 return '%' .. #raw_url .. '%' .. raw_url .. props
             elseif is_bili_media_url(raw_url) then
                 local new_url, o, t, changed = rewrite_vod_entry(raw_url, mode, port)
                 if orig_host == "" then orig_host = o end
-                last_target = t
-                if changed then count = count + 1 end
+                if changed then
+                    count = count + 1
+                    last_target = t
+                end
                 return '%' .. #new_url .. '%' .. new_url .. props
             end
             return p1 .. len_str .. p2 .. entry
@@ -302,7 +359,7 @@ local function rewrite_stream_filename(stream_path)
         if is_live then
             runtime.is_live, runtime.original_host, runtime.mode_used = true, orig_host, "direct"
             runtime.is_accelerated = count > 0
-            runtime.target_host = count > 0 and live_cdn or orig_host
+            runtime.target_host = (count > 0 and last_target ~= "") and last_target or orig_host
             runtime.tracks_modified = count
             return count > 0 and new_edl or stream_path, count
         elseif count > 0 then
@@ -319,10 +376,10 @@ local function rewrite_stream_filename(stream_path)
     if is_bili_live_url(stream_path) then
         local orig = raw_url:match("://([^/:]+)") or ""
         runtime.is_live, runtime.original_host, runtime.mode_used = true, orig, "direct"
-        local is_mcdn = raw_url:find("mcdn%.") or raw_url:find("[?&]os=mcdn") or raw_url:find("/v1/resource/")
-        if settings.live_acceleration and is_mcdn then
-            runtime.is_accelerated, runtime.target_host, runtime.tracks_modified = true, live_cdn, 1
-            return clean_live_mcdn_url(raw_url, live_cdn) .. props, 1
+        local next_url, ltarget, changed = rewrite_live_url(raw_url, live_cdn)
+        if changed then
+            runtime.is_accelerated, runtime.target_host, runtime.tracks_modified = true, ltarget or live_cdn, 1
+            return next_url .. props, 1
         end
         runtime.is_accelerated, runtime.target_host, runtime.tracks_modified = false, orig, 0
         return stream_path, 0
@@ -450,7 +507,7 @@ local function draw_header(lines, x0, y0, w, compact)
     for _, l in ipairs(sp) do ui.draw_rect(lines, bx + l[1], by + l[2], l[3], 2, "FFFFFF", "00", 1) end
     ui.draw_text(lines, bx + (compact and 19 or 22), by + bs / 2, "B", { an = 5, font = FONT, fs = compact and 16 or 20, bold = true })
     ui.draw_text(lines, bx + bs + (compact and 10 or 12), by + (compact and 9 or 11), "線程撕裂者", { an = 4, font = FONT, fs = compact and 15 or 18, bold = true })
-    ui.draw_text(lines, bx + bs + (compact and 10 or 12), by + (compact and 23 or 27), "v2026.10.29.2", { an = 4, font = FONT, fs = compact and 10 or 11, color = G.text_muted })
+    ui.draw_text(lines, bx + bs + (compact and 10 or 12), by + (compact and 23 or 27), "v2026.12.9.1", { an = 4, font = FONT, fs = compact and 10 or 11, color = G.text_muted })
     draw_switch(lines, x0 + w - 66, y0 + (compact and 19 or 25), settings.enabled, "toggle_enabled", function()
         settings.enabled = not settings.enabled; save_settings()
         mp.osd_message("[BTR] 加速功能已" .. (settings.enabled and "開啟" or "關閉"), 1.5); render_menu()
@@ -624,8 +681,10 @@ local function render_advanced_page(lines, x0, y0, w)
 
     elseif settings.current_tab == "features" then
         local feats = {
+            { id = "toggle_audio", key = "audio_acceleration", title = "B 站音訊加速", label = "音訊加速",
+              desc = "關閉後僅加速視訊軌，音訊軌維持直連以減少多餘連線。" },
             { id = "toggle_live", key = "live_acceleration", title = "B 站直播加速 (實驗性)", label = "B站直播加速",
-              desc = "攔截直播串流，自動過濾 P2P/mcdn 改寫為官方低延遲邊緣節點。" },
+              desc = "剝離 smtcdns 代理與 P2P/mcdn，改寫為 fMP4 官方邊緣節點。" },
             { id = "toggle_osd", key = "osd_notify", title = "OSD 浮窗加速提示", label = "OSD 提示",
               desc = "影片加載完成時，於畫面頂部浮窗顯示當前加速節點與模式。" },
             { id = "toggle_fallback", key = "fallback_enabled", title = "線路容災自動降級", label = "容災自動降級",
@@ -633,14 +692,14 @@ local function render_advanced_page(lines, x0, y0, w)
         }
         local fy = cy
         for _, item in ipairs(feats) do
-            ui.draw_glass_card(lines, lx, fy, card_w, 60, G.r_card)
-            ui.draw_text(lines, lx + 14, fy + 18, tostring(item.title), { an = 4, font = FONT, fs = 14, bold = true })
-            ui.draw_text(lines, lx + 14, fy + 40, tostring(item.desc), { an = 4, font = FONT, fs = 10, color = G.text_muted })
-            draw_switch(lines, lx + card_w - 58, fy + 14, settings[item.key], item.id, function()
+            ui.draw_glass_card(lines, lx, fy, card_w, 50, G.r_card)
+            ui.draw_text(lines, lx + 14, fy + 15, tostring(item.title), { an = 4, font = FONT, fs = 13, bold = true })
+            ui.draw_text(lines, lx + 14, fy + 35, tostring(item.desc), { an = 4, font = FONT, fs = 10, color = G.text_muted })
+            draw_switch(lines, lx + card_w - 58, fy + 13, settings[item.key], item.id, function()
                 settings[item.key] = not settings[item.key]; save_settings()
                 mp.osd_message("[BTR] " .. item.label .. "已" .. (settings[item.key] and "開啟" or "關閉"), 1.5); render_menu()
             end)
-            fy = fy + 70
+            fy = fy + 58
         end
 
     elseif settings.current_tab == "nodes" then

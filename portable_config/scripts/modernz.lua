@@ -28,7 +28,7 @@ local user_opts = {
     playlist_button = true, hide_empty_playlist_button = false, gray_empty_playlist_button = false,
     fullscreen_button = true, info_button = true, ontop_button = true, ontop_in_topbar = false,
     screenshot_button = true, download_button = false, download_path = "~~desktop/mpv",
-    loop_button = true, shuffle_button = false, speed_button = true, more_button = true,
+    loop_button = true, shuffle_button = false, speed_button = true, quality_button = true, more_button = true,
     buttons_always_active = "none", playpause_size = 28, midbuttons_size = 24, sidebuttons_size = 24,
     zoom_control = true, zoom_in_max = 4, zoom_out_min = -1,
     osc_color = "#000000", window_title_color = "#FFFFFF", window_controls_color = "#FFFFFF",
@@ -85,6 +85,7 @@ local user_opts = {
     file_loop_mbtn_left_command = "osd-msg cycle-values loop-file inf no", file_loop_mbtn_right_command = "osd-msg cycle-values loop-playlist inf no",
     speed_mbtn_left_command = "script-binding modernz/speed_menu/toggle", speed_mbtn_right_command = "script-binding modernz/speed_menu/reset",
     speed_wheel_down_command = "script-binding modernz/speed_menu/step_down", speed_wheel_up_command = "script-binding modernz/speed_menu/step_up",
+    quality_mbtn_left_command = "script-binding modernz/quality_menu/toggle", quality_mbtn_right_command = "script-binding quality_menu/video_formats_toggle",
 }
 
 local osc_param = { playresy = 0, playresx = 0, display_aspect = 1, unscaled_y = 0, osd_units_y = nil, areas = {}, video_margins = {l = 0, r = 0, t = 0, b = 0} }
@@ -352,6 +353,7 @@ local function set_osc_styles()
         hover_bg = "{\\1c&H" .. c(user_opts.hover_effect_color) .. "&}",
         glass_time = "{\\bord0\\shad0\\1c&H" .. c(user_opts.time_color) .. "&\\fs" .. user_opts.time_font_size .. "\\fn" .. ui_font.medium .. ui_font.medium_b .. "}",
         glass_speed = "{\\bord0\\shad0\\1c&H" .. osc_color_convert(user_opts.side_buttons_color) .. "&\\fs15\\fn" .. ui_font.medium .. ui_font.medium_b .. "}",
+        glass_quality = "{\\bord0\\shad0\\1c&H" .. osc_color_convert(user_opts.side_buttons_color) .. "&\\fs14\\b1\\fnMicrosoft JhengHei}",
         glass_cache = "{\\bord0\\shad0\\1c&H" .. c(user_opts.cache_info_color) .. "&\\fs" .. user_opts.cache_info_font_size .. "\\fn" .. ui_font.regular .. "}",
         glass_window_control = "{\\1c&H" .. c(user_opts.window_controls_color) .. "&\\fs18}",
         glass_play = "{\\1c&H" .. c(user_opts.playpause_color) .. "&\\fs30}",
@@ -366,7 +368,7 @@ local state = {
     tc_left_rem = not user_opts.timecurrent, tc_ms = user_opts.timems,
     initREQ = false, marginsREQ = false, mouse_in_window = false, fullscreen = false,
     tick_last_time = 0, idle_active = false, audio_track_count = 0, sub_track_count = 0,
-    danmaku_present = false, danmaku_enabled = true, danmaku_status = nil, playlist_count = 0, playlist_pos_1 = 0,
+    danmaku_present = false, danmaku_enabled = true, danmaku_status = nil, quality_state = nil, quality_info = nil, quality_api = nil, playlist_count = 0, playlist_pos_1 = 0,
     pause = false, volume = 0, mute = false, osd_dimensions = {w = 0, h = 0, aspect = 0},
     osd_scale_by_window = false, file_loaded = false, enabled = true, input_enabled = true,
     showhide_enabled = false, windowcontrols_buttons = false, windowcontrols_title = false,
@@ -1672,7 +1674,7 @@ local function draw_seekbar_progress(element, elem_ass)
     end
 end
 
-local NO_SCALE_BTN = {time_codes = true, speed = true, cache_info = true}
+local NO_SCALE_BTN = {time_codes = true, speed = true, cache_info = true, quality = true}
 local NO_BOX_BTN = {time_codes = true, cache_info = true}
 
 local function render_elements(master_ass, osc_vis, wc_vis)
@@ -1813,7 +1815,7 @@ local function render_elements(master_ass, osc_vis, wc_vis)
             end
         elseif el.type == "button" then
             local bt = render_icons(type(el.content) == "function" and el.content() or el.content, el.layout.style)
-            if glass_look.motion and state.mouse_down_counter == 0 then
+            if glass_look.motion and state.mouse_down_counter == 0 and el.name ~= "quality" then
                 local lift = el.state.hover_t and (6 * spring(mp.get_time() - el.state.hover_t))
                     or (el.state.hover_out and (6 * (1 - ease_out((mp.get_time() - el.state.hover_out) / 0.14))) or 0)
                 if lift > 0.05 then bt = string.format("{\\fscx%.1f\\fscy%.1f}", 100 + lift, 100 + lift) .. bt end
@@ -2449,6 +2451,9 @@ local function menu_items(kind, arg)
         end
         toggle({icon = glyph_of(icons.download), label = "執行緒撕裂者 (BTR)",
                 action = function() mp.commandv("script-message-to", "btr", "toggle_menu") end})
+    elseif kind == "quality" then
+        title = "畫質選擇"
+        items = state.quality_api and state.quality_api.build_menu_items() or {}
     end
     return title, items, header
 end
@@ -2910,6 +2915,367 @@ menu_event = function(source, what)
 end
 end
 
+do
+    local Q = {}
+    local TAG_STYLE_BASE = "{\\bord0\\shad0\\fs11\\b0\\fnMicrosoft JhengHei}"
+    local TAG_COLOR_ACCENT = "8CD2FF"
+    local TAG_COLOR_NORMAL = "CCCCCC"
+
+    local function detect_platform()
+        local parts = {
+            mp.get_property("path", "") or "",
+            mp.get_property("user-data/btr/original-url", "") or "",
+            (type(state.quality_state) == "table" and state.quality_state.url) or "",
+        }
+        local combined = table.concat(parts, " "):lower()
+        if combined:find("bilibili%.com") or combined:find("b23%.tv") or combined:find("bili2233%.cn")
+            or combined:find("acg%.tv") or combined:find("bilivideo%.") or combined:find("/upgcxcode/") then
+            return "bilibili"
+        end
+        if combined:find("youtube%.com") or combined:find("youtu%.be") then
+            return "youtube"
+        end
+        for _, p in ipairs(parts) do
+            local lp = p:lower()
+            if lp:match("^https?://") or lp:match("^ytdl://") or lp:match("^rtmp://") or lp:match("^rtsp://") then
+                return "stream"
+            end
+        end
+        return "local"
+    end
+
+    local function classify_tier(w, h)
+        w, h = tonumber(w) or 0, tonumber(h) or 0
+        if w <= 0 and h <= 0 then return nil, 0 end
+        local short = (w > 0 and h > 0) and math.min(w, h) or math.max(w, h)
+        if (w >= 3800 and h >= 2000) or (h >= 2000 and w >= 2000) or short >= 2000 then
+            return "4K", 2160
+        elseif short >= 1350 or (w >= 2500 and h >= 1350) then
+            return "2K", 1440
+        elseif short >= 1000 or (w >= 1850 and h >= 900) then
+            return "1080", 1080
+        elseif short >= 680 or (w >= 1200 and h >= 640) then
+            return "720", 720
+        elseif short >= 440 then
+            return "480", 480
+        elseif short >= 320 then
+            return "360", 360
+        end
+        local low = math.max(144, math.floor(short + 0.5))
+        return tostring(low), low
+    end
+
+    local function short_codec(raw)
+        local c = tostring(raw or ""):lower()
+        if c == "" or c == "none" or c == "unknown" then return "" end
+        if c:find("av01", 1, true) or c:find("av1", 1, true) then return "AV1" end
+        if c:find("hev1", 1, true) or c:find("hvc1", 1, true) or c:find("hevc", 1, true) or c:find("h265", 1, true) or c:find("265", 1, true) then return "HEVC" end
+        if c:find("vp9", 1, true) or c:find("vp09", 1, true) then return "VP9" end
+        if c:find("avc1", 1, true) or c:find("h264", 1, true) or c:find("264", 1, true) then return "AVC" end
+        return (c:match("^([%w]+)") or c):upper()
+    end
+
+    local function parse_flags(fmt, vp, platform, tier, fps, bitrate_kbps)
+        local note = (((fmt and fmt.format_note) or "") .. " " .. ((fmt and fmt.dynamic_range) or "")):lower()
+        local is_dv = (note:find("dolby", 1, true) or note:find("杜比", 1, true) or note:find("dovi", 1, true) or note:match("%f[%a]dv%f[%A]")) ~= nil
+        local gamma = vp and tostring(vp.gamma or ""):lower() or ""
+        local prim = vp and tostring(vp.primaries or ""):lower() or ""
+        local is_hdr = is_dv
+            or (note:find("hdr", 1, true) or note:find("真彩", 1, true) or note:find("hlg", 1, true) or note:find("pq", 1, true)) ~= nil
+            or gamma == "pq" or gamma == "hlg" or prim == "bt.2020"
+        local is_high_br = (note:find("高码率", 1, true) or note:find("高碼率", 1, true)
+            or note:find("1080p+", 1, true) or note:find("enhanced", 1, true) or note:find("premium", 1, true)) ~= nil
+        if not is_high_br and platform == "bilibili" and tier == "1080" and fps < 48 and (bitrate_kbps or 0) >= 3500 then
+            is_high_br = true
+        end
+        return is_dv, is_hdr, is_high_br
+    end
+
+    local function format_label(platform, tier, fps, is_dv, is_hdr, is_high_br)
+        local fps120 = fps >= 100
+        local fps60 = fps >= 48
+        if platform == "bilibili" then
+            if is_dv then
+                return { main = (tier == "4K") and "4K" or "1080P", tag = "杜比", accent_tag = true }
+            elseif tier == "4K" then
+                return { main = "4K", tag = is_hdr and "HDR" or (fps120 and "120幀" or (fps60 and "60幀" or "超清")), accent_tag = true }
+            elseif tier == "2K" then
+                return { main = "2K", tag = is_hdr and "HDR" or (fps60 and "60幀" or "超清"), accent_tag = true }
+            elseif tier == "1080" then
+                if is_hdr then return { main = "1080P", tag = "真彩", accent_tag = true }
+                elseif fps120 then return { main = "1080P", tag = "120幀", accent_tag = true }
+                elseif fps60 then return { main = "1080P", tag = "60幀", accent_tag = true }
+                elseif is_high_br then return { main = "1080P", tag = "高碼率", accent_tag = true }
+                else return { main = "1080P", tag = "高清", accent_tag = false } end
+            elseif tier == "720" then
+                return { main = "720P", tag = fps60 and "60幀" or "高清", accent_tag = fps60 }
+            elseif tier == "480" then
+                return { main = "480P", tag = "清晰", accent_tag = false }
+            elseif tier == "360" then
+                return { main = "360P", tag = "流暢", accent_tag = false }
+            else
+                return { main = tier .. "P", tag = "", accent_tag = false }
+            end
+        elseif platform == "youtube" then
+            if tier == "4K" then
+                return { main = "4K", tag = is_hdr and (fps60 and "60 HDR" or "HDR") or (fps60 and "60" or "UHD"), accent_tag = true }
+            elseif tier == "2K" then
+                return { main = "2K", tag = is_hdr and "HDR" or (fps60 and "60" or "HD"), accent_tag = (is_hdr or fps60) }
+            elseif tier == "1080" then
+                local t = is_hdr and (fps60 and "60 HDR" or "HDR") or (fps60 and "60" or (is_high_br and "增強" or "HD"))
+                return { main = "1080p", tag = t, accent_tag = (is_hdr or fps60 or is_high_br) }
+            elseif tier == "720" then
+                return { main = "720p", tag = fps60 and "60" or "HD", accent_tag = fps60 }
+            else
+                return { main = tier .. "p", tag = "", accent_tag = false }
+            end
+        else
+            local main = (tier == "4K" or tier == "2K") and tier or (tier .. "P")
+            local tag = is_dv and "DV" or (is_hdr and (fps60 and "60 HDR" or "HDR") or (fps120 and "120" or (fps60 and "60" or "")))
+            return { main = main, tag = tag, accent_tag = (tag ~= "") }
+        end
+    end
+
+    local function format_bitrate(kbps)
+        if not kbps or kbps <= 0 then return nil end
+        if kbps >= 1000 then
+            return string.format("%.1f Mbps", kbps / 1000)
+        end
+        return string.format("%d kbps", math.floor(kbps + 0.5))
+    end
+
+    local function format_bitrate_short(kbps)
+        if not kbps or kbps <= 0 then return nil end
+        if kbps >= 1000 then
+            return string.format("%.1fM", kbps / 1000)
+        end
+        return string.format("%dK", math.floor(kbps + 0.5))
+    end
+
+    local function get_quality_state()
+        local qs = state.quality_state
+        if type(qs) ~= "table" then
+            local live = mp.get_property_native("user-data/quality-menu/state")
+            if type(live) == "table" then
+                state.quality_state = live
+                qs = live
+            end
+        end
+        return qs
+    end
+
+    local function find_active_format()
+        local qs = get_quality_state()
+        if type(qs) ~= "table" or type(qs.formats) ~= "table" then return nil end
+        local aid = tostring(qs.active_id or "")
+        if aid == "" then return nil end
+        for _, f in ipairs(qs.formats) do
+            if tostring(f.id or "") == aid then return f end
+        end
+        return nil
+    end
+
+    function Q.refresh(silent)
+        local vp = mp.get_property_native("video-params")
+        local active_fmt = find_active_format()
+        local w = (vp and tonumber(vp.w)) or (active_fmt and tonumber(active_fmt.width)) or 0
+        local h = (vp and tonumber(vp.h)) or (active_fmt and tonumber(active_fmt.height)) or 0
+        local tier, tier_rank = classify_tier(w, h)
+        local prev = state.quality_info
+        if not tier or state.is_image then
+            state.quality_info = { valid = false, key = "" }
+            if not silent and prev and prev.valid then request_init() end
+            return state.quality_info
+        end
+
+        local platform = detect_platform()
+        local fps = (active_fmt and tonumber(active_fmt.fps) and active_fmt.fps > 0 and active_fmt.fps)
+            or mp.get_property_number("container-fps", 0)
+            or mp.get_property_number("estimated-vf-fps", 0)
+            or 0
+        local vbr_bps = mp.get_property_number("video-bitrate", 0) or 0
+        local bitrate_kbps = (active_fmt and tonumber(active_fmt.vbr) and active_fmt.vbr > 0 and active_fmt.vbr)
+            or (active_fmt and tonumber(active_fmt.tbr) and active_fmt.tbr > 0 and active_fmt.tbr)
+            or (vbr_bps > 0 and (vbr_bps / 1000) or 0)
+        local is_dv, is_hdr, is_high_br = parse_flags(active_fmt, vp, platform, tier, fps, bitrate_kbps)
+        local lbl = format_label(platform, tier, fps, is_dv, is_hdr, is_high_br)
+        local codec = short_codec((active_fmt and active_fmt.vcodec ~= "" and active_fmt.vcodec) or mp.get_property("video-format", ""))
+        local is_stream = (platform ~= "local")
+
+        local parts = {}
+        if w > 0 and h > 0 then parts[#parts + 1] = string.format("%d×%d", math.floor(w + 0.5), math.floor(h + 0.5)) end
+        if fps > 0 then parts[#parts + 1] = string.format("%dfps", math.floor(fps + 0.5)) end
+        if is_dv then parts[#parts + 1] = "Dolby Vision" elseif is_hdr then parts[#parts + 1] = "HDR" end
+        if codec ~= "" then parts[#parts + 1] = codec end
+        local br_txt = format_bitrate(bitrate_kbps)
+        if br_txt then parts[#parts + 1] = br_txt end
+        local summary = table.concat(parts, " · ")
+        local tooltip = "畫質: " .. summary .. (is_stream and "（點擊切換畫質）" or "")
+        local key = platform .. "|" .. lbl.main .. "|" .. lbl.tag .. "|" .. tostring(lbl.accent_tag)
+
+        state.quality_info = {
+            valid = true,
+            platform = platform,
+            is_stream = is_stream,
+            tier = tier,
+            tier_rank = tier_rank,
+            main = lbl.main,
+            tag = lbl.tag,
+            accent_tag = lbl.accent_tag,
+            width_px = w,
+            height_px = h,
+            fps = fps,
+            codec = codec,
+            bitrate_kbps = bitrate_kbps,
+            summary = summary,
+            tooltip = tooltip,
+            key = key,
+        }
+        if not silent and (not prev or not prev.valid or prev.key ~= key) then
+            request_init()
+        end
+        return state.quality_info
+    end
+
+    function Q.button_width()
+        local info = state.quality_info
+        if not info or not info.valid then return 64 end
+        local main_w = estimate_text_width(info.main, osc_styles.glass_quality)
+        local tag_w = 0
+        if info.tag and info.tag ~= "" then
+            tag_w = 4 + estimate_text_width(info.tag, TAG_STYLE_BASE)
+        end
+        local total = math.ceil(main_w + tag_w) + 18
+        return math.max(50, math.min(136, total))
+    end
+
+    function Q.button_content()
+        local info = state.quality_info
+        if not info or not info.valid then return "" end
+        if not info.tag or info.tag == "" then
+            return info.main
+        end
+        local col = info.accent_tag and TAG_COLOR_ACCENT or TAG_COLOR_NORMAL
+        return info.main .. string.format("{\\fs11\\b0\\1c&H%s&} %s", col, info.tag)
+    end
+
+    function Q.button_tooltip()
+        local info = state.quality_info
+        if not info or not info.valid then return "畫質" end
+        return info.tooltip
+    end
+
+    function Q.build_menu_items()
+        local platform = detect_platform()
+        local qs = get_quality_state()
+        local q_url = type(qs) == "table" and qs.url or nil
+        local active_id = type(qs) == "table" and tostring(qs.active_id or "") or ""
+        local fmts = (type(qs) == "table" and type(qs.formats) == "table") and qs.formats or nil
+        local items = {}
+
+        if fmts and #fmts > 0 and q_url then
+            local groups, order = {}, {}
+            for _, f in ipairs(fmts) do
+                local tier, tier_rank = classify_tier(f.width, f.height)
+                if tier then
+                    local fps = tonumber(f.fps) or 0
+                    local br = (tonumber(f.vbr) and f.vbr > 0 and f.vbr) or (tonumber(f.tbr) or 0)
+                    local is_dv, is_hdr, is_high_br = parse_flags(f, nil, platform, tier, fps, br)
+                    local lbl = format_label(platform, tier, fps, is_dv, is_hdr, is_high_br)
+                    local gname = (lbl.tag ~= "") and (lbl.main .. " " .. lbl.tag) or lbl.main
+                    local is_act = (active_id ~= "" and tostring(f.id or "") == active_id)
+                    local g = groups[gname]
+                    if not g then
+                        g = {
+                            label = gname,
+                            id = tostring(f.id or ""),
+                            active = is_act,
+                            tier_rank = tier_rank,
+                            fps = fps,
+                            is_dv = is_dv and 1 or 0,
+                            is_hdr = is_hdr and 1 or 0,
+                            is_high_br = is_high_br and 1 or 0,
+                            br = br,
+                            codec = short_codec(f.vcodec),
+                        }
+                        groups[gname] = g
+                        order[#order + 1] = g
+                    else
+                        if is_act then
+                            g.active = true
+                            g.id = tostring(f.id or "")
+                            g.br = br
+                            g.codec = short_codec(f.vcodec)
+                        elseif not g.active and br > g.br then
+                            g.id = tostring(f.id or "")
+                            g.br = br
+                            g.codec = short_codec(f.vcodec)
+                        end
+                    end
+                end
+            end
+            table.sort(order, function(a, b)
+                if a.tier_rank ~= b.tier_rank then return a.tier_rank > b.tier_rank end
+                if a.fps ~= b.fps then return a.fps > b.fps end
+                if a.is_dv ~= b.is_dv then return a.is_dv > b.is_dv end
+                if a.is_hdr ~= b.is_hdr then return a.is_hdr > b.is_hdr end
+                if a.is_high_br ~= b.is_high_br then return a.is_high_br > b.is_high_br end
+                return a.br > b.br
+            end)
+            for _, g in ipairs(order) do
+                local mparts = {}
+                if g.codec and g.codec ~= "" then mparts[#mparts + 1] = g.codec end
+                local bs = format_bitrate_short(g.br)
+                if bs then mparts[#mparts + 1] = bs end
+                local fid = g.id
+                items[#items + 1] = {
+                    label = g.label,
+                    meta = #mparts > 0 and table.concat(mparts, " · ") or nil,
+                    active = g.active,
+                    action = function()
+                        mp.commandv("script-message", "video-format-set", q_url, fid)
+                    end,
+                }
+            end
+        else
+            items[#items + 1] = { label = "正在載入可用畫質...", keep_menu = true }
+        end
+
+        items[#items + 1] = {
+            sep = true,
+            label = "進階畫質面板 (Ctrl+F)...",
+            action = function()
+                mp.commandv("script-binding", "quality_menu/video_formats_toggle")
+            end,
+        }
+        return items
+    end
+
+    function Q.toggle_menu(show_fn)
+        if menu and menu.kind == "quality" then
+            close_menu()
+            return
+        end
+        local info = Q.refresh(true)
+        local qs = get_quality_state()
+        local has_fmts = type(qs) == "table" and type(qs.formats) == "table" and #qs.formats > 0
+        if not (info and info.is_stream) and not has_fmts then
+            if info and info.valid and info.summary ~= "" then
+                mp.osd_message("目前畫質: " .. info.summary, 2.5)
+            else
+                mp.osd_message("目前無可用視訊畫質資訊", 1.5)
+            end
+            return
+        end
+        if state.enabled and not state.idle_active then
+            if show_fn then show_fn() end
+            open_menu("quality", "quality")
+        end
+    end
+
+    state.quality_api = Q
+end
+
 local menu_for_command = {
     ["script-binding select/select-aid"] = "audio",
     ["script-binding select/select-sid"] = "sub",
@@ -3191,6 +3557,7 @@ layouts["default"] = function ()
         {"cache_info", user_opts.cache_info_speed and 70 or 48, 5, osc_styles.glass_cache, user_opts.cache_info},
         {"download", btn, 10, icon, state.is_url and user_opts.download_button},
         {"danmaku", btn, 82, icon, state.danmaku_present and user_opts.danmaku_button},
+        {"quality", state.quality_api and state.quality_api.button_width() or 64, 72, osc_styles.glass_quality, user_opts.quality_button ~= false and state.quality_info and state.quality_info.valid and not state.is_image},
         {"speed", 46, 81, osc_styles.glass_speed, user_opts.speed_button},
         {"playlist", btn, 75, icon, playlist_button},
         {"more", btn, 80, icon, user_opts.more_button ~= false},
@@ -3462,6 +3829,8 @@ local function run_command(command, element_name)
     elseif cmd_trimmed:find("speed_menu/reset", 1, true) then
         mp.set_property("speed", "1.0")
         mp.osd_message("倍速: 1.0x", 1)
+    elseif cmd_trimmed:find("quality_menu/toggle", 1, true) then
+        if state.quality_api then state.quality_api.toggle_menu() end
     elseif command:find("screenshot", 1, true) then
         screenshot_without_glass(command)
     else
@@ -3723,6 +4092,11 @@ local function osc_init()
         state.shuffled = not state.shuffled
         mp.command("playlist-" .. (state.shuffled and "shuffle" or "unshuffle"))
     end
+
+    ne = new_element("quality", "button")
+    ne.content = function() return state.quality_api and state.quality_api.button_content() or "" end
+    ne.tooltipF = function() return state.quality_api and state.quality_api.button_tooltip() or "畫質" end
+    bind_buttons("quality")
 
     ne = new_element("speed", "button")
     ne.content = function() return speed_label(state.speed or 1) end
@@ -4260,6 +4634,7 @@ mp.register_event("shutdown", function()
 end)
 mp.register_event("file-loaded", function()
     is_image() -- check if file is an image
+    if state.quality_api then state.quality_api.refresh() end
     state.file_loaded = true
     local oos = user_opts.osc_on_start
     if oos == "bottom" or oos == "both" then show_osc() end
@@ -4271,9 +4646,21 @@ mp.register_event("start-file", function()
     mp.set_property("ab-loop-b", "no")
     state.danmaku_present = false
     state.danmaku_status = nil
+    state.quality_state = nil
+    state.quality_info = nil
     request_init()
 end)
 mp.observe_property("user-data/danmaku/present", "bool", function() update_danmaku_state() end)
+mp.observe_property("user-data/quality-menu/state", "native", function(_, val)
+    state.quality_state = type(val) == "table" and val or nil
+    if state.quality_api then state.quality_api.refresh() end
+    if menu and menu.kind == "quality" then open_menu("quality", "quality", {reload = true}) end
+end)
+for _, qp in ipairs({"container-fps", "video-format", "user-data/btr/original-url", "path"}) do
+    mp.observe_property(qp, "native", function()
+        if state.quality_api then state.quality_api.refresh() end
+    end)
+end
 mp.observe_property("user-data/danmaku/status", "native", function() update_danmaku_state() end)
 mp.observe_property("user-data/danmaku-menu/open", "bool", function(_, is_open) if is_open then show_osc() end; request_tick() end)
 mp.observe_property("secondary-sub-visibility", "bool", function(_, val) state.danmaku_enabled = val ~= false; request_tick() end)
@@ -4312,6 +4699,7 @@ mp.observe_property("video-params", "native", function(_, vp)
     if not vp then return end
     local rotated = (vp.rotate or 0) % 360 ~= 0
     if rotated ~= glass_blur.rotated then glass_blur.rotated = rotated; request_init() end
+    if state.quality_api then state.quality_api.refresh() end
 end)
 mp.observe_property("chapter", "native", function(_, value)
     local was = (state.chapter or -1) >= 0; state.chapter = value
@@ -4443,6 +4831,7 @@ local bind_and_msg = {
     ["speed_menu/step_down"] = function() adjust_speed(-0.05) end,
     ["speed_menu/reset"] = reset_speed,
     ["danmaku_menu/toggle"] = function() toggle_modern_menu("danmaku", "danmaku") end,
+    ["quality_menu/toggle"] = function() if state.quality_api then state.quality_api.toggle_menu(show_osc) end end,
 }
 for name, fn in pairs(bind_and_msg) do mp.add_key_binding(nil, name, fn); mp.register_script_message(name, fn) end
 mp.register_script_message("modernz-speed-step", function(d) adjust_speed(tonumber(d) or 0.05) end)
