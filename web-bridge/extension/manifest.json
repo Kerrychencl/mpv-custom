@@ -1,0 +1,42 @@
+{
+  "manifest_version": 3,
+  "name": "mpv-custom 網頁直播",
+  "version": "1.0.0",
+  "description": "零畫面遮擋、零彈窗一鍵用本機 mpv-custom 播放網頁影片",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAtPAxt+oXX7fEScXGzObrjmNaLvGt6EHAKlb60d44uzitxzrqo94ra2gG8H/Dc8xOruVKJxNcfoysUlMF1uWbSz6zVBbRraZhAbWorxkcfx3GTmmOZGoNE+/veRSuUylJDBStOTsW5r+SSN1qALET7aO8XaY+fEGiygBEp+l/s3SZ8rp236oLWEv+J8yJuWKpqzTFcr/wSPPQIq+bgMRoNPag7EAufBpyYPtXOzDNDc/NsUeSnIWG/1F8af3xMMTQ7NuYui5RGu2OlV1CqTHJlQ4kFgZSGbKm4Nq0GJ/K7TZJkJsPqvtpo9ysogTqtNuzhnqUFJR/da0ExtF3wpJ8lQIDAQAB",
+  "permissions": [
+    "nativeMessaging",
+    "contextMenus",
+    "activeTab",
+    "scripting",
+    "storage"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_title": "用 mpv 播放目前影片 (Alt+M)",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "options_ui": {
+    "page": "options.html",
+    "open_in_tab": false
+  },
+  "commands": {
+    "play-current-tab": {
+      "suggested_key": {
+        "default": "Alt+M"
+      },
+      "description": "用 mpv 播放目前分頁影片"
+    }
+  }
+}

@@ -8,6 +8,7 @@ portable_config/watch_later/
 watch_later/
 portable_config/file_browser-last_opened_directory
 url-scheme-handler/config.json
+web-bridge/host/com.mpv_custom.web_bridge.json
 
 # 2. Temporary files, caches, test suites & debug logs
 *.log

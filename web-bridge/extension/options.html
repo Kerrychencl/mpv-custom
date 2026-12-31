@@ -1,0 +1,330 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>mpv-custom 網頁直播設定</title>
+  <style>
+    :root {
+      --bg: #141418;
+      --card: #1E1E24;
+      --card-border: #2C2C36;
+      --text: #F2F2F5;
+      --muted: #A1A1B0;
+      --accent: #FF8232;
+      --accent-hover: #FF9652;
+      --ok: #22C55E;
+      --err: #EF4444;
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    body {
+      margin: 0;
+      padding: 20px;
+      background: var(--bg);
+      color: var(--text);
+      font-family: "Segoe UI", "Microsoft JhengHei UI", system-ui, sans-serif;
+      font-size: 14px;
+      line-height: 1.5;
+      min-width: 420px;
+    }
+
+    .container {
+      max-width: 560px;
+      margin: 0 auto;
+    }
+
+    header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 16px;
+    }
+
+    header h1 {
+      margin: 0;
+      font-size: 18px;
+      font-weight: 600;
+      letter-spacing: 0.2px;
+    }
+
+    .save-toast {
+      font-size: 12px;
+      color: var(--ok);
+      opacity: 0;
+      transition: opacity 0.2s ease;
+    }
+
+    .save-toast.visible {
+      opacity: 1;
+    }
+
+    .card {
+      background: var(--card);
+      border: 1px solid var(--card-border);
+      border-radius: 12px;
+      padding: 16px 18px;
+      margin-bottom: 14px;
+    }
+
+    .card-title {
+      margin: 0 0 12px 0;
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--accent);
+      text-transform: uppercase;
+      letter-spacing: 0.6px;
+    }
+
+    .setting-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      padding: 10px 0;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+    }
+
+    .setting-row:first-of-type {
+      padding-top: 2px;
+    }
+
+    .setting-row:last-of-type {
+      border-bottom: none;
+      padding-bottom: 2px;
+    }
+
+    .setting-label {
+      flex: 1;
+      cursor: pointer;
+    }
+
+    .setting-label strong {
+      display: block;
+      font-weight: 500;
+      color: var(--text);
+    }
+
+    .setting-label span {
+      display: block;
+      font-size: 12px;
+      color: var(--muted);
+      margin-top: 2px;
+    }
+
+    .switch {
+      position: relative;
+      display: inline-block;
+      width: 42px;
+      height: 24px;
+      flex-shrink: 0;
+    }
+
+    .switch input {
+      opacity: 0;
+      width: 0;
+      height: 0;
+    }
+
+    .slider {
+      position: absolute;
+      inset: 0;
+      cursor: pointer;
+      background-color: #363644;
+      border-radius: 24px;
+      transition: background-color 0.2s ease;
+    }
+
+    .slider::before {
+      content: "";
+      position: absolute;
+      height: 18px;
+      width: 18px;
+      left: 3px;
+      top: 3px;
+      background-color: #FFFFFF;
+      border-radius: 50%;
+      transition: transform 0.2s ease;
+    }
+
+    .switch input:checked + .slider {
+      background-color: var(--accent);
+    }
+
+    .switch input:checked + .slider::before {
+      transform: translateX(18px);
+    }
+
+    .status-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .btn {
+      appearance: none;
+      border: none;
+      border-radius: 8px;
+      padding: 8px 14px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      background: var(--accent);
+      color: #141418;
+      transition: background-color 0.15s ease, opacity 0.15s ease;
+    }
+
+    .btn:hover {
+      background: var(--accent-hover);
+    }
+
+    .btn:disabled {
+      opacity: 0.6;
+      cursor: wait;
+    }
+
+    .status-box {
+      margin-top: 12px;
+      padding: 12px;
+      border-radius: 8px;
+      background: rgba(0, 0, 0, 0.28);
+      border: 1px solid rgba(255, 255, 255, 0.06);
+      font-size: 13px;
+    }
+
+    .status-line {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-weight: 600;
+    }
+
+    .dot {
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      background: var(--muted);
+      display: inline-block;
+      flex-shrink: 0;
+    }
+
+    .dot.ok {
+      background: var(--ok);
+    }
+
+    .dot.err {
+      background: var(--err);
+    }
+
+    .status-meta {
+      margin-top: 8px;
+      font-size: 12px;
+      color: var(--muted);
+      word-break: break-all;
+    }
+
+    .status-meta div {
+      margin-top: 4px;
+    }
+
+    .hint-box {
+      font-size: 12px;
+      color: var(--muted);
+      line-height: 1.6;
+    }
+
+    .hint-box code {
+      background: rgba(255, 255, 255, 0.08);
+      color: var(--text);
+      padding: 2px 6px;
+      border-radius: 4px;
+      font-family: Consolas, "Courier New", monospace;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <h1>mpv-custom 網頁直播</h1>
+      <span id="saveToast" class="save-toast">已自動儲存</span>
+    </header>
+
+    <section class="card">
+      <h2 class="card-title">播放行為</h2>
+
+      <div class="setting-row">
+        <label class="setting-label" for="autoPause">
+          <strong>送播時自動暫停網頁影片</strong>
+          <span>傳送到 mpv 播放時，自動暫停目前分頁正在播放的網頁播放器，避免雙重聲音。</span>
+        </label>
+        <label class="switch">
+          <input type="checkbox" id="autoPause">
+          <span class="slider"></span>
+        </label>
+      </div>
+
+      <div class="setting-row">
+        <label class="setting-label" for="resumeTime">
+          <strong>自動接續網頁目前的播放秒數</strong>
+          <span>若網頁影片已播放超過 5 秒且非直播，開啟 mpv 時自動跳至相同進度。</span>
+        </label>
+        <label class="switch">
+          <input type="checkbox" id="resumeTime">
+          <span class="slider"></span>
+        </label>
+      </div>
+
+      <div class="setting-row">
+        <label class="setting-label" for="reuseWebWindow">
+          <strong>網頁連續開片時沿用同一個網頁 mpv 視窗</strong>
+          <span>連續從瀏覽器送播時直接切換影片；若該視窗改播本地檔案，則自動開新視窗不覆蓋。</span>
+        </label>
+        <label class="switch">
+          <input type="checkbox" id="reuseWebWindow">
+          <span class="slider"></span>
+        </label>
+      </div>
+
+      <div class="setting-row">
+        <label class="setting-label" for="stripPlaylist">
+          <strong>YouTube 單支影片頁自動忽略播放清單參數</strong>
+          <span>在 YouTube 單支影片頁（/watch）送播時移除播放清單參數，避免整包清單載入過慢。</span>
+        </label>
+        <label class="switch">
+          <input type="checkbox" id="stripPlaylist">
+          <span class="slider"></span>
+        </label>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="status-header">
+        <h2 class="card-title" style="margin: 0;">本機橋接狀態</h2>
+        <button id="testBtn" class="btn" type="button">測試本機連線</button>
+      </div>
+
+      <div id="statusBox" class="status-box">
+        <div class="status-line">
+          <span id="statusDot" class="dot"></span>
+          <span id="statusText">尚未測試，點擊右側按鈕檢查本機橋接連線。</span>
+        </div>
+        <div id="statusMeta" class="status-meta"></div>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2 class="card-title">快捷鍵設定</h2>
+      <div class="hint-box">
+        預設快捷鍵為 <code>Alt+M</code>，可直接用 mpv 播放目前分頁影片。<br>
+        如需修改，請在瀏覽器網址列開啟 <code>chrome://extensions/shortcuts</code>（Edge 為 <code>edge://extensions/shortcuts</code>）自訂。
+      </div>
+    </section>
+  </div>
+
+  <script src="options.js"></script>
+</body>
+</html>
